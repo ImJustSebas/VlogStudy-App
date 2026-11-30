@@ -24,11 +24,9 @@ class SettingsView(BaseView):
         self.body_l.setSpacing(18)
         self.v.addWidget(self.body)
         self.v.addStretch(1)
-        self.build()
 
-    def on_show(self):
-        self.clear(self.body_l)
-        self.build()
+    def reload(self):
+        self.rebuild(self.body_l, self.build())
 
     def group(self, title):
         g = SettingCardGroup(title)
@@ -112,6 +110,7 @@ class SettingsView(BaseView):
         start.currentIndexChanged.connect(lambda _: self.set("start_page", start.currentData()))
         self.row(g, F.HOME, "Pantalla de inicio", None, start)
 
+        yield
         g = self.group("Estudio")
         self.spin(g, F.FLAG if hasattr(F, "FLAG") else F.CERTIFICATE, "Meta diaria (minutos)",
                   "0 desactiva la meta. Se muestra en Hoy y en las gráficas.",
@@ -127,6 +126,7 @@ class SettingsView(BaseView):
         self.spin(g, F.DATE_TIME, "Temporizador · minutos", None, lambda: s["timer"]["minutes"],
                   lambda v: self.nested("timer", "minutes", v), 0, 59, 5)
 
+        yield
         g = self.group("Comportamiento")
         self.switch(g, F.SKIP_FORWARD, "Pasar solo entre trabajo y descanso",
                     "Si lo desactivas, el pomodoro espera a que pulses «Reanudar» en cada fase.", "auto_next")
@@ -144,11 +144,13 @@ class SettingsView(BaseView):
                   "no se pausa (máximo 90 min).",
                   lambda: s["idle_limit_min"], lambda v: self.set("idle_limit_min", v), 3, 60, 1)
 
+        yield
         g = self.group("Registro de actividad")
         self.switch(g, F.APPLICATION, "Registrar las apps que usas al estudiar",
                     "Solo durante las sesiones y solo en este equipo: app, nombre del sitio web y canción de Spotify.",
                     "track_activity")
 
+        yield
         g = self.group("Estadísticas")
         self.row(g, F.CALENDAR, "La semana empieza el", None,
                  self.segmented([(0, "Lunes"), (6, "Domingo")], s["week_start"], lambda v: self.set("week_start", v)))
@@ -164,11 +166,13 @@ class SettingsView(BaseView):
         self.switch(g, F.TAG, "Desglose por materia", None, "show_subjects")
         self.switch(g, F.TILES, "Lista de sesiones", None, "show_sessions")
 
+        yield
         g = self.group("Seguimiento de hábitos")
         self.switch(g, F.HEART, "Activar seguimiento de hábitos",
                     "Activado: aparece la sección Hábitos y las estadísticas indican qué hábito te faltó cada día. "
                     "Desactivado: no se añade nada a las estadísticas.", "habits_enabled", after=app.sync_nav)
 
+        yield
         g = self.group("Datos")
         self.row(g, F.FOLDER, "Carpeta de datos", f"Tus datos viven solo en este equipo: {app.store.folder}",
                  self._btn("Abrir carpeta", self._open_folder))
@@ -193,7 +197,6 @@ class SettingsView(BaseView):
     def _set_accent(self, col):
         self.set("accent", col)
         self.app.apply_theme()
-        self.on_show()
 
     def _custom_accent(self):
         dlg = ColorDialog(QColor(self.app.settings["accent"]), "Color de acento", self.app)

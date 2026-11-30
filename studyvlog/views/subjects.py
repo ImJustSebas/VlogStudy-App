@@ -22,7 +22,7 @@ class SubjectsView(BaseView):
         self.v.addWidget(self.list_w)
         self.v.addStretch(1)
 
-    def on_show(self):
+    def reload(self):
         self.render()
 
     def _build_add(self):

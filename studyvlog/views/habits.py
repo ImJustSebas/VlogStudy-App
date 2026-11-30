@@ -70,7 +70,10 @@ class HabitsView(BaseView):
         self.v.addWidget(self.list_w)
         self.v.addStretch(1)
 
-    def on_show(self):
+    def signature(self):
+        return super().signature() + (self.day,)
+
+    def reload(self):
         if self.day > self.app.today():
             self.day = self.app.today()
         self.render()

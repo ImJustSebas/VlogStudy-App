@@ -52,12 +52,20 @@ class StudyView(BaseView):
         self.v.addStretch(1)
         self.render()
 
-    def on_show(self):
+    def signature(self):
+        # Sin los cambios de la base (el registro de actividad escribe sin parar) ni el análisis, que solo
+        # afecta a la pantalla de resultado.
+        _changes, rev, settings, analysis, analyzing, today, active, result, dark, accent = super().signature()
+        shown = (analysis, analyzing) if self.app.last_result else None
+        return rev, settings, shown, today, active, result, dark, accent
+
+    def reload(self):
         self.heading.sub.setText(date_long(self.app.today()))
         self.render()
 
     def render(self):
         eng = self.app.engine
+        before = self.state
         self.clear(self.main)
         self.ring = None
         if eng.active:
@@ -71,6 +79,9 @@ class StudyView(BaseView):
             self._render_setup()
         self._last_sec = -1
         self._update_today()
+        if before is not None and before != self.state:
+            self.set_scroll(0)
+            self.animate_content()
 
     def refresh_live(self):
         sec = int(time.time())
@@ -368,7 +379,7 @@ class StudyView(BaseView):
                 sub += f"  ·  ciclo {eng.cycle_index}/{eng.cycles_total}"
             if eng.paused:
                 sub += "  ·  en pausa"
-        self.ring.update_state(prog, main, sub, color if not eng.paused else c.muted)
+        self.ring.update_state(prog, main, sub, color if not eng.paused else c.muted, eng.paused)
         self.mode_l.setText(MODE_NAMES[eng.mode])
         start = fmt_clock(eng.started_at, self.app.settings["time_format"])
         text = f"Inicio {start}  ·  Estudiado en esta sesión: {fmt_dur(eng.study_secs())}"

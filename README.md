@@ -107,6 +107,10 @@ Función opcional que se activa en Ajustes. Si un día no marcas un hábito, las
 
 La interfaz es adaptable: en ventanas pequeñas la barra lateral se contrae y las tarjetas se reacomodan.
 
+### Fluidez
+
+Las transiciones de página, las gráficas, el anillo de la sesión y el desplazamiento con la rueda se dibujan al ritmo del monitor (60, 75, 120, 144 Hz…). Las animaciones internas de la librería de interfaz (menú lateral, interruptores y diálogos) conservan su propio ritmo.
+
 ## Requisitos
 
 - Windows 10 u 11 (la detección de inactividad y de aplicaciones solo funciona en Windows).
@@ -196,6 +200,7 @@ VlogStudy-App/
 │   ├── categories.py    Categorías de apps y sitios
 │   ├── analysis.py      Análisis en segundo plano
 │   ├── charts.py        Gráficas
+│   ├── motion.py        Animaciones al ritmo del monitor
 │   ├── widgets.py       Componentes de interfaz
 │   ├── theme.py         Colores y tema
 │   ├── activity.py      Detección de inactividad

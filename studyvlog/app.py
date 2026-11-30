@@ -9,10 +9,11 @@ import traceback
 
 from PySide6.QtCore import QLockFile, QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QFont, QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import (FluentIcon, FluentWindow, InfoBar, InfoBarPosition, NavigationItemPosition, Theme,
                             setTheme, setThemeColor)
 
+from . import motion
 from .activity import display_required, idle_seconds
 from .analysis import analyze
 from .categories import BAD, IGNORE, Classifier
@@ -53,6 +54,7 @@ class StudyApp(FluentWindow):
         self._last_snapshot = 0.0
         self._last_stats_refresh = 0.0
         self._closing = False
+        self._shown = False
         self._idle_warned = False
         self._last_sample = 0.0
         self._watched_at = None
@@ -74,6 +76,8 @@ class StudyApp(FluentWindow):
             self._add_view(name, icon, label)
         self._add_view("settings", FluentIcon.SETTING, "Ajustes", NavigationItemPosition.BOTTOM)
         self.navigationInterface.setExpandWidth(220)
+        # La transición de la librería usa un temporizador de 16 ms; se sustituye por la de motion.
+        self.stackedWidget.setAnimationEnabled(False)
         self.stackedWidget.currentChanged.connect(self._on_page_changed)
         self.sync_nav()
         start = self.settings.get("start_page", "study")
@@ -206,8 +210,37 @@ class StudyApp(FluentWindow):
         w = self.stackedWidget.currentWidget()
         if w is None:
             return
+        motion.finish_transition()
         self.current_name = w.objectName()
         w.on_show()
+        motion.enter(w, w.entrance_blocks)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._shown:
+            self._shown = True
+            QTimer.singleShot(0, self._first_entrance)
+
+    def _first_entrance(self):
+        page = self.stackedWidget.currentWidget()
+        motion.enter(page, page.entrance_blocks)
+        QTimer.singleShot(1500, lambda: self._prewarm(list(self.views.values())))
+
+    def _prewarm(self, pending):
+        """Construye en reposo las páginas aún no visitadas para que su primera apertura sea inmediata."""
+        if self._closing or not pending:
+            return
+        view = pending[0]
+        if not motion.busy():
+            pending = pending[1:]
+            if view is not self.stackedWidget.currentWidget() and view.objectName() != "stats":
+                try:
+                    view.on_show()
+                    for child in view.findChildren(QWidget):
+                        child.ensurePolished()
+                except Exception:
+                    self._report_exception(*sys.exc_info())
+        QTimer.singleShot(120, lambda: self._prewarm(pending))
 
     def get_stats(self, flt=ALL, live=True):
         sessions = self.store.data["sessions"]
@@ -484,6 +517,8 @@ def _identify_process():
 
 def main(data_dir=None):
     _identify_process()
+    # El análisis corre en otro hilo: si cede antes el intérprete, la interfaz no pierde fotogramas.
+    sys.setswitchinterval(0.001)
     store = Store(data_dir)
     try:
         scale = float(store.settings.get("font_scale", 1.0))

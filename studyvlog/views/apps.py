@@ -32,7 +32,10 @@ class AppsView(BaseView):
         self.v.addWidget(self.list_w)
         self.v.addStretch(1)
 
-    def on_show(self):
+    def signature(self):
+        return super().signature() + (self.scope,)
+
+    def reload(self):
         options = [("", "Todas las materias")] + [(s["id"], s["name"]) for s in self.app.store.data["subjects"]]
         set_combo(self.scope_sel, options, self.scope)
         self.scope = self.scope_sel.currentData()
@@ -43,7 +46,9 @@ class AppsView(BaseView):
         self.render()
 
     def render(self):
-        self.clear(self.list)
+        self.rebuild(self.list, self._cards())
+
+    def _cards(self):
         store = self.app.store
         entries = {}
         for row in store.usage_summary():
@@ -77,6 +82,7 @@ class AppsView(BaseView):
             row.addWidget(combo)
             card.v.addLayout(row)
             self.list.addWidget(card)
+            yield
 
     def _set(self, key, category):
         self.app.store.set_category(key, self.scope, category)

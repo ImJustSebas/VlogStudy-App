@@ -5,6 +5,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, ColorDialog, FluentIcon, Li
                             PrimaryPushButton, PushButton, SimpleCardWidget, StrongBodyLabel, SubtitleLabel,
                             TitleLabel, ToolButton, qconfig)
 
+from . import motion
 from .theme import SUBJECT_COLORS, pal, valid_hex
 
 
@@ -139,17 +140,29 @@ class StatCard(Card):
             colored(self.delta_l, pal().success if delta_good else pal().danger)
 
 
-class Meter(QWidget):
+class Meter(motion.Reveal, QWidget):
 
     def __init__(self, value=0.0, color=None, height=8):
         super().__init__()
+        self.init_reveal()
         self.value, self.color = value, color
+        self.level = value
         self.setFixedHeight(height)
         qconfig.themeChanged.connect(self.update)
         qconfig.themeColorChanged.connect(self.update)
 
     def set(self, value, color=None):
+        changed = value != self.value
         self.value, self.color = value, color
+        if changed and self.isVisible():
+            start = self.level
+            motion.tween(self, "level", 500, lambda t: self._level(start + (self.value - start) * t))
+        elif changed:
+            self.level = value
+        self.update()
+
+    def _level(self, v):
+        self.level = v
         self.update()
 
     def paintEvent(self, _):
@@ -161,15 +174,16 @@ class Meter(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(c.track))
         p.drawRoundedRect(r, rad, rad)
-        v = max(0.0, min(1.0, self.value))
+        v = max(0.0, min(1.0, self.level)) * motion.out_cubic(self.shown_t)
         if v > 0:
             p.setBrush(QColor(self.color or c.accent))
             p.drawRoundedRect(QRectF(0, 0, max(r.height(), r.width() * v), r.height()), rad, rad)
 
 
-class SplitBar(QWidget):
+class SplitBar(motion.Reveal, QWidget):
     def __init__(self, parts, height=12):
         super().__init__()
+        self.init_reveal()
         self.parts = parts
         self.setFixedHeight(height)
 
@@ -183,6 +197,9 @@ class SplitBar(QWidget):
         p.setClipPath(clip)
         x = 0.0
         p.setPen(Qt.NoPen)
+        p.setBrush(QColor(pal().track))
+        p.drawRect(QRectF(0, 0, w, h))
+        w *= motion.out_cubic(self.shown_t)
         for color, v in self.parts:
             nx = x + w * v / total
             p.setBrush(QColor(color))
@@ -196,11 +213,29 @@ class ColorDot(QWidget):
     def __init__(self, color, size=28, selected=False):
         super().__init__()
         self.color, self.selected = color, selected
+        self.hover = 0.0
         self.setFixedSize(size, size)
         self.setCursor(Qt.PointingHandCursor)
 
     def set_color(self, color):
         self.color = color
+        self.update()
+
+    # Solo crecen los puntos grandes, que son los pulsables.
+    def enterEvent(self, e):
+        if self.width() >= 26:
+            self._hover_to(1.0)
+
+    def leaveEvent(self, e):
+        if self.hover:
+            self._hover_to(0.0)
+
+    def _hover_to(self, goal):
+        start = self.hover
+        motion.tween(self, "hover", 160, lambda t: self._set_hover(start + (goal - start) * t))
+
+    def _set_hover(self, v):
+        self.hover = v
         self.update()
 
     def mouseReleaseEvent(self, e):
@@ -210,7 +245,7 @@ class ColorDot(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        m = 4 if self.selected else 1
+        m = 4 if self.selected else (3 - 2 * self.hover if self.width() >= 26 else 1)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(self.color))
         p.drawEllipse(QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m))

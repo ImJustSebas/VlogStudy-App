@@ -3,10 +3,11 @@ import datetime as dt
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QConicalGradient, QFont, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 from qfluentwidgets import qconfig
 
+from . import motion
 from .theme import blend, pal, readable_on
 from .util import DIAS_INICIAL, fmt_clock, fmt_dur, fmt_hour_label
 
@@ -45,9 +46,11 @@ def text(p, x, y, s, color, px=11, bold=False, align="center"):
     p.drawText(QRectF(left, y - h / 2, w, h), int(flags), s)
 
 
-class Chart(QWidget):
+class Chart(motion.Reveal, QWidget):
     def __init__(self, height=200):
         super().__init__()
+        self.init_reveal()
+        self.hover_rect, self.hover = None, 0.0
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(height)
         self.setMouseTracking(True)
@@ -60,7 +63,33 @@ class Chart(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         if self.width() > 30 and self.height() > 20:
-            self.draw(p, self.width(), self.height(), pal())
+            c = pal()
+            if self.hover_rect and self.hover > 0:
+                glow = QColor(c.text)
+                glow.setAlphaF(0.07 * self.hover)
+                p.setPen(Qt.NoPen)
+                p.setBrush(glow)
+                p.drawRoundedRect(self.hover_rect, 7, 7)
+            self.draw(p, self.width(), self.height(), c)
+
+    def stagger(self, index, count, span=0.45):
+        """Avance de un elemento cuando varios entran uno tras otro."""
+        delay = span * index / max(1, count - 1)
+        return motion.out_cubic(motion.clamp((self.shown_t - delay) / (1 - span)))
+
+    def _hover_on(self, rect):
+        if rect is None:
+            if self.hover_rect:
+                start = self.hover
+                motion.tween(self, "hover", 220, lambda t: self._set_hover(start * (1 - t)))
+        elif rect != self.hover_rect or self.hover < 1:
+            start = self.hover if rect == self.hover_rect else 0.0
+            self.hover_rect = rect
+            motion.tween(self, "hover", 160, lambda t: self._set_hover(start + (1 - start) * t))
+
+    def _set_hover(self, v):
+        self.hover = v
+        self.update()
 
     def draw(self, p, w, h, c):
         raise NotImplementedError
@@ -73,11 +102,14 @@ class Chart(QWidget):
         for x0, y0, x1, y1, tip in reversed(self.hits):
             if x0 <= pos.x() <= x1 and y0 <= pos.y() <= y1:
                 QToolTip.showText(e.globalPosition().toPoint(), tip, self)
+                self._hover_on(QRectF(x0, y0, x1 - x0, y1 - y0))
                 return
         QToolTip.hideText()
+        self._hover_on(None)
 
     def leaveEvent(self, _):
         QToolTip.hideText()
+        self._hover_on(None)
 
 
 class BarChart(Chart):
@@ -119,7 +151,7 @@ class BarChart(Chart):
             for color, secs, _n in it["stack"]:
                 if secs <= 0:
                     continue
-                hh = max(2.0, ph * secs / ymax)
+                hh = max(2.0, ph * secs / ymax) * self.stagger(i, len(items))
                 col = blend(c.card, color, 0.35) if it.get("dim") else color
                 segs.append((col, y_base - hh, y_base))
                 y_base -= hh
@@ -175,6 +207,8 @@ class TimelineChart(Chart):
             p.drawLine(QPointF(x, y0), QPointF(x, y1))
             if (hr - lo) % every == 0:
                 text(p, x, y1 + 11, fmt_hour_label(hr, self.time_fmt), c.muted, 10)
+        p.save()
+        p.setClipRect(QRectF(0, 0, left + pw * motion.out_cubic(self.shown_t) + 1, h))
         for s in sorted(sl, key=lambda s: s.start):
             a = (s.start - day0).total_seconds() / 3600
             b = (s.end - day0).total_seconds() / 3600
@@ -183,6 +217,8 @@ class TimelineChart(Chart):
             rr(p, x0, y0 + 2, x1, y1 - 2, 6, col)
             self.hits.append((x0, y0, x1, y1, f"{fmt_clock(s.start, self.time_fmt)} – "
                                                 f"{fmt_clock(s.end, self.time_fmt)}\n{fmt_dur(s.secs)}"))
+        p.restore()
+        p.setOpacity(motion.clamp((self.shown_t - 0.4) / 0.6))
         ys = 20
         xa, xb = xpos(fh), xpos(lh)
         p.setPen(QPen(QColor(c.muted), 2))
@@ -234,8 +270,12 @@ class MonthHeatmap(Chart):
                 x, y = x0 + ci * (cell + gap), head + r * (cell + gap)
                 secs = self.totals.get(day, 0.0)
                 fill = blend(c.track, c.accent, 0.25 + 0.75 * min(1.0, secs / ref)) if secs >= 60 else c.track
-                rr(p, x, y, x + cell, y + cell, 9, fill, c.accent if day == self.today else None, 2)
                 fg = readable_on(fill) if secs >= 60 else c.muted
+                grow = self.stagger(r + ci, len(self._weeks) + 6, 0.65)
+                p.setOpacity(grow)
+                inset = cell * 0.22 * (1 - grow)
+                rr(p, x + inset, y + inset, x + cell - inset, y + cell - inset, 9, fill,
+                   c.accent if day == self.today else None, 2)
                 big = cell > 36 and secs >= 60
                 text(p, x + cell / 2, y + cell / 2 - (6 if big else 0), str(day.day), fg, 11 if cell > 30 else 10, True)
                 if big:
@@ -244,19 +284,67 @@ class MonthHeatmap(Chart):
 
 
 class Ring(QWidget):
+    """Anillo de la sesión: el arco se desliza entre valores, cambia de color con suavidad y respira en pausa."""
+
     def __init__(self, height=300):
         super().__init__()
         self.setMinimumHeight(height)
         self.progress, self.color = 0.0, None
         self.main, self.sub = "00:00", ""
+        self.shown, self.paint_color = 0.0, None
+        self.breath, self.breathing = 0.0, False
         qconfig.themeChanged.connect(self.update)
         qconfig.themeColorChanged.connect(self.update)
 
-    def update_state(self, progress, main, sub, color):
-        if (progress, main, sub, color) == (self.progress, self.main, self.sub, self.color):
+    def update_state(self, progress, main, sub, color, paused=False):
+        if (progress, main, sub, color, paused) == (self.progress, self.main, self.sub, self.color, self.breathing):
             return
+        moved, recolored = progress != self.progress, color != self.color
+        old_color = self.paint_color or QColor(color)
         self.progress, self.main, self.sub, self.color = progress, main, sub, color
+        if moved:
+            self._slide(600)
+        if recolored:
+            goal = QColor(color)
+            motion.tween(self, "color", 450, lambda t: self._tint(old_color, goal, t))
+        if paused != self.breathing:
+            self.breathing = paused
+            self._breathe()
         self.update()
+
+    def _slide(self, ms, delay=0):
+        start, goal = self.shown, self.progress
+        motion.tween(self, "arc", ms, lambda t: self._arc(start + (goal - start) * t), delay)
+
+    def _arc(self, v):
+        self.shown = v
+        self.update()
+
+    def _tint(self, a, b, t):
+        self.paint_color = QColor.fromRgbF(*(x + (y - x) * t for x, y in
+                                             zip(a.getRgbF()[:3], b.getRgbF()[:3])))
+        self.update()
+
+    def _breathe(self):
+        if not self.breathing:
+            motion.cancel(self, "breath")
+            self.breath = 0.0
+        elif self.isVisible():
+            self.breath_time = 0.0
+            motion.loop(self, "breath", self._breath_step)
+
+    def _breath_step(self, dt):
+        self.breath_time += dt
+        self.breath = (1 - math.cos(self.breath_time * 2 * math.pi / 3.2)) / 2
+        self.update()
+        return self.breathing and self.isVisible() and not self.window().isMinimized()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not e.spontaneous():
+            self.shown = 0.0
+            self._slide(900, 200)
+        self._breathe()
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -273,10 +361,36 @@ class Ring(QWidget):
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
         p.drawArc(box, 0, 360 * 16)
-        if self.progress > 0.001:
-            pen.setColor(QColor(self.color or c.accent))
+        value = min(1.0, self.shown)
+        if value > 0.001:
+            color = QColor(self.paint_color or self.color or c.accent)
+            span = int(-360 * 16 * value)
+            halo = QColor(color)
+            for extra, alpha in ((14, 0.05), (7, 0.10)):
+                halo.setAlphaF(alpha * (1 + 0.8 * self.breath))
+                pen.setColor(halo)
+                pen.setWidthF(thick + extra)
+                p.setPen(pen)
+                p.drawArc(box, 90 * 16, span)
+            # Degradado que se aclara hacia la punta del arco.
+            gradient = QConicalGradient(box.center(), 90)
+            light = color.lighter(135)
+            gradient.setColorAt(0.0, color)
+            gradient.setColorAt(max(0.0, 1 - value), light)
+            gradient.setColorAt(1.0, color)
+            pen.setBrush(gradient)
+            pen.setWidthF(thick)
             p.setPen(pen)
-            p.drawArc(box, 90 * 16, int(-360 * 16 * min(1.0, self.progress)))
+            p.drawArc(box, 90 * 16, span)
+            angle = math.radians(90 - 360 * value)
+            radius = box.width() / 2
+            tip = QPointF(cx + radius * math.cos(angle), cy - radius * math.sin(angle))
+            p.setPen(Qt.NoPen)
+            p.setBrush(light)
+            p.drawEllipse(tip, thick / 2, thick / 2)
+            p.setBrush(QColor("#ffffff"))
+            knob = thick * (0.2 + 0.06 * self.breath)
+            p.drawEllipse(tip, knob, knob)
         text(p, cx, cy - 6, self.main, c.text, max(24, int(size / 5.2)), True)
         if self.sub:
             text(p, cx, cy + size * 0.17, self.sub, c.muted, 15)

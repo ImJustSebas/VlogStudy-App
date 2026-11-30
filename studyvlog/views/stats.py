@@ -1,4 +1,6 @@
 import datetime as dt
+import sys
+import time
 from collections import defaultdict
 
 from PySide6.QtCore import QDate, Qt
@@ -8,6 +10,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, LineE
                             TransparentToolButton)
 from qfluentwidgets.components.date_time.calendar_view import CalendarView
 
+from .. import motion
 from ..analysis import PART_NAMES, focus_summary
 from ..categories import IGNORE, NAMES, Classifier
 from ..charts import BarChart, MonthHeatmap, TimelineChart
@@ -112,7 +115,6 @@ class StatsView(BaseView):
     def __init__(self, app):
         super().__init__(app, "stats")
         self.ui = app.__dict__.setdefault("stats_ui", {"kind": "day", "anchor": app.today(), "flt": ALL})
-        self._label_args = None
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(28, 20, 28, 6)
@@ -147,12 +149,21 @@ class StatsView(BaseView):
         nav.addStretch(1)
         tl.addLayout(nav)
         self.outer.insertWidget(0, top)
-        self.body_w = QWidget()
-        self.body = QVBoxLayout(self.body_w)
-        self.body.setContentsMargins(0, 0, 0, 0)
-        self.body.setSpacing(16)
+        self._pending = None
+        self.body_w, self.body = self._new_body()
         self.v.addWidget(self.body_w)
         self.v.addStretch(1)
+
+    def _new_body(self):
+        w = QWidget(self.page)
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+        return w, layout
+
+    def entrance_blocks(self):
+        items = (self.body.itemAt(i).widget() for i in range(self.body.count()))
+        return [w for w in items if w is not None]
 
     def _subject_options(self):
         meta = self.app.subject_meta()
@@ -167,21 +178,25 @@ class StatsView(BaseView):
             opts.append((None, "Sin materia"))
         return opts
 
+    def _change(self, dx=0):
+        self.refresh()
+        self.animate_content(dx, 0 if dx else 26)
+
     def _on_kind(self, k):
         self.ui["kind"] = k
-        self.refresh()
+        self._change()
 
     def _on_subject(self, v):
         self.ui["flt"] = v
-        self.refresh()
+        self._change()
 
     def _shift(self, n):
         self.ui["anchor"] = shift_anchor(self.ui["kind"], self.ui["anchor"], n)
-        self.refresh()
+        self._change(60 if n > 0 else -60)
 
     def _today(self):
         self.ui["anchor"] = self.app.today()
-        self.refresh()
+        self._change()
 
     def _pick(self):
         if self.ui["kind"] == "total":
@@ -189,9 +204,14 @@ class StatsView(BaseView):
         d = pick_date(self.app, self.ui["anchor"])
         if d:
             self.ui["anchor"] = min(d, self.app.today())
-            self.refresh()
+            self._change()
 
-    def on_show(self):
+    def signature(self):
+        live = int(time.monotonic() / 30) if self.app.engine.active else 0
+        return super().signature() + (self.ui["kind"], self.ui["anchor"], self.ui["flt"], self.app.width() < 860,
+                                      live)
+
+    def reload(self):
         set_combo(self.subject_sel, self._subject_options(), self.ui["flt"])
         self.ui["flt"] = self.subject_sel.currentData()
         self.seg.setCurrentItem(self.ui["kind"])
@@ -223,25 +243,79 @@ class StatsView(BaseView):
 
     def refresh(self, keep_scroll=False):
         app = self.app
-        y = self.scroll_pos() if keep_scroll else 0
-        self.clear(self.body)
+        self._discard_pending()
+        old = None
+        if keep_scroll and self.body.count():
+            # Actualización en segundo plano: se prepara oculta y se intercambia al terminar, sin parpadeos.
+            old = self.body_w, self.body
+        else:
+            self.clear(self.body)
         today = app.today()
         stats = app.get_stats(self.ui["flt"])
         kind, anchor = self.ui["kind"], self.ui["anchor"]
         a, b = period_bounds(kind, anchor, app.settings["week_start"], stats.first_day or today)
         self._set_label(kind, a, b, today)
         self.updated_l.setText(f"Actualizado a las {dt.datetime.now().strftime('%H:%M:%S')}")
-        try:
-            if kind == "day":
-                self._day(stats, anchor, today)
-            else:
-                self._range(stats, kind, a, b, today)
-        except Exception:
-            import sys
-            app._report_exception(*sys.exc_info())
-            self.body.addWidget(colored(BodyLabel("No se pudieron calcular las estadísticas de este periodo."),
-                                        pal().danger))
+        self.mark_fresh()
+        steps = self._day(stats, anchor, today) if kind == "day" else self._range(stats, kind, a, b, today)
+        steps = self._guard(steps, quiet=old is not None)
+        if old is None:
+            self.set_scroll(0)
+            self.build_steps(steps, enough=lambda: self.filled(self.body))
+        else:
+            new = self._new_body()
+            new[0].hide()
+            self._pending = new
+            self.build_steps(self._into(new, old, steps), enough=lambda: True, done=lambda: self._swap(new))
+
+    def _guard(self, steps, quiet):
+        while True:
+            try:
+                if quiet:
+                    with motion.quiet():
+                        next(steps)
+                else:
+                    next(steps)
+            except StopIteration:
+                return
+            except Exception:
+                self.app._report_exception(*sys.exc_info())
+                self.body.addWidget(colored(BodyLabel("No se pudieron calcular las estadísticas de este periodo."),
+                                            pal().danger))
+                return
+            yield
+
+    def _into(self, new, old, steps):
+        """Ejecuta cada paso escribiendo en el contenido nuevo sin dejar de mostrar el anterior."""
+        while True:
+            self.body_w, self.body = new
+            try:
+                next(steps)
+            except StopIteration:
+                return
+            finally:
+                self.body_w, self.body = old
+            yield
+
+    def _swap(self, new):
+        y = self.scroll_pos()
+        self.setUpdatesEnabled(False)
+        old_w = self.body_w
+        self.v.replaceWidget(old_w, new[0])
+        self.body_w, self.body = new
+        self._pending = None
+        old_w.hide()
+        old_w.deleteLater()
+        new[0].show()
+        motion.settle(self)
         self.set_scroll(y)
+        self.setUpdatesEnabled(True)
+
+    def _discard_pending(self):
+        self._job += 1
+        if self._pending:
+            self._pending[0].deleteLater()
+            self._pending = None
 
     def card(self, title, sub=None, pad=20):
         c = Card(pad=pad)
@@ -365,7 +439,9 @@ class StatsView(BaseView):
         fmt = app.settings["time_format"]
         if not rows:
             c.add(muted("Aún no hay sesiones en este periodo."))
-        for s in rows[:limit]:
+        for index, s in enumerate(rows[:limit]):
+            if index and index % 4 == 0:
+                yield
             st, en = dt.datetime.fromisoformat(s["start"]), dt.datetime.fromisoformat(s["end"])
             name, color = meta.get(s.get("subject_id"), (s.get("subject_name") or "Sin materia", pal().muted))
             row = QHBoxLayout()
@@ -526,20 +602,29 @@ class StatsView(BaseView):
                               f"{fmt_clock(lr[0], fmt)} – {fmt_clock(lr[1], fmt)}"))
             grid.add(StatCard("Sesiones", str(rep["sessions"]),
                               f"{len(rep['blocks'])} {'bloque' if len(rep['blocks']) == 1 else 'bloques'} de estudio"))
+        yield
         self.insights_card(insight_lines)
+        yield
         self.apps_card(day, day)
+        yield
         self.patterns_card()
+        yield
         if rep["slices"] and s["show_timeline"]:
             self.card("Línea de tiempo", "cada bloque es tiempo de estudio real").add(
                 TimelineChart(rep["slices"], app.subject_color_map(), fmt))
+        yield
         if rep["slices"]:
             self.hour_chart(rep["slices"])
+            yield
             if s["show_subjects"]:
                 self.breakdown(self.card("Por materia"), rep["by_subject"])
+                yield
         self._compare_day(stats, day, rep)
+        yield
         if s["habits_enabled"]:
             self.habits_card(day_rows=habits_for_day(app.store.data, day, today))
-        self.sessions_card(day, day, show_date=False)
+            yield
+        yield from self.sessions_card(day, day, show_date=False)
 
     def _compare_day(self, stats, day, rep):
         p = pal()
@@ -599,9 +684,13 @@ class StatsView(BaseView):
             hit = sum(1 for d, v in zip(rep["days"], rep["totals"]) if goal and v >= goal and d <= today)
             grid.add(StatCard("Meta diaria cumplida", f"{hit} {'día' if hit == 1 else 'días'}" if goal else "—",
                               f"Meta: {fmt_dur(goal)}" if goal else "Sin meta definida (ver Ajustes)"))
+        yield
         self.insights_card(range_insights(stats, kind, rep, prev, today, goal, None, fmt))
+        yield
         self.apps_card(a, b)
+        yield
         self.patterns_card()
+        yield
         meta = app.subject_meta()
         if kind == "month":
             self.card("Calendario de calor").add(
@@ -627,6 +716,7 @@ class StatsView(BaseView):
                                             bold=d == today, dim=d > today))
             goal_line = goal or None
         c.add(BarChart(items, goal_line, height=240))
+        yield
         if prev and (prev["total"] >= 60 or rep["total"] >= 60):
             label_prev = ("Semana anterior" if kind == "week" else "Mes anterior") + \
                          (" (mismos días)" if prev.get("partial") else "")
@@ -642,11 +732,14 @@ class StatsView(BaseView):
         all_slices = [sl for d in rep["days"] for sl in stats.by_day.get(d, [])]
         if all_slices:
             self.hour_chart(all_slices)
+            yield
         if s["show_subjects"]:
             self.breakdown(self.card("Por materia"), rep["by_subject"])
+            yield
         if s["habits_enabled"]:
             self.habits_card(rep_rows=habits_for_range(app.store.data, a, b, today))
-        self.sessions_card(a, b, limit=30 if kind == "total" else 50)
+            yield
+        yield from self.sessions_card(a, b, limit=30 if kind == "total" else 50)
 
     def _bar_item(self, label, by_subject, meta, tip, bold=False, dim=False):
         p = pal()
