@@ -14,6 +14,7 @@ Registro y estadísticas de estudio, 100 % local. Interfaz Fluent (estilo Window
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Pruebas](#pruebas)
 - [Créditos](#créditos)
+- [Licencia](#licencia)
 
 ## Características
 
@@ -137,6 +138,7 @@ VlogStudy-App/
 ├── main.py              Punto de entrada
 ├── StudyVlog.pyw        Punto de entrada sin consola
 ├── requirements.txt     Dependencias
+├── LICENSE              Licencia GPLv3
 ├── studyvlog/           Código de la aplicación
 │   ├── app.py           Ventana principal
 │   ├── timeengine.py    Motor de tiempo de las sesiones
@@ -164,3 +166,9 @@ python -m unittest discover -s tests
 ## Créditos
 
 Icono «Books» de [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji), licencia MIT (ver `studyvlog/assets/ICON-LICENSE.txt`).
+
+## Licencia
+
+Copyright © 2026 ImJustSebas.
+
+StudyVlog es software libre bajo la [GNU General Public License v3.0](LICENSE) o posterior. Puedes descargarlo, usarlo, estudiarlo, modificarlo y compartirlo. Si lo redistribuyes, con o sin cambios, debes conservar el aviso de autoría, indicar tus modificaciones y publicarlo con su código fuente bajo la misma licencia. Se ofrece sin ninguna garantía.
