@@ -4,6 +4,7 @@ Registro y estadísticas de estudio, 100 % local. Interfaz Fluent (estilo Window
 
 ## Contenido
 
+- [Capturas](#capturas)
 - [Características](#características)
 - [Requisitos](#requisitos)
 - [Instalación](#instalación)
@@ -15,6 +16,53 @@ Registro y estadísticas de estudio, 100 % local. Interfaz Fluent (estilo Window
 - [Pruebas](#pruebas)
 - [Créditos](#créditos)
 - [Licencia](#licencia)
+
+## Capturas
+
+Imágenes con datos de ejemplo. Haz clic en una para verla en grande.
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/estudiar.png"><img src="docs/capturas/estudiar.png" alt="Nueva sesión"></a>
+      <br><sub><b>Nueva sesión</b></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/sesion.png"><img src="docs/capturas/sesion.png" alt="Sesión en curso"></a>
+      <br><sub><b>Sesión en curso</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/resultado.png"><img src="docs/capturas/resultado.png" alt="Recomendación y valoración"></a>
+      <br><sub><b>Recomendación y valoración</b></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/estadisticas-dia.png"><img src="docs/capturas/estadisticas-dia.png" alt="Resumen del día"></a>
+      <br><sub><b>Resumen del día</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/apps-y-sitios.png"><img src="docs/capturas/apps-y-sitios.png" alt="Tiempo por app y sitio"></a>
+      <br><sub><b>Tiempo por app y sitio</b></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/categorias.png"><img src="docs/capturas/categorias.png" alt="Categorías de apps"></a>
+      <br><sub><b>Categorías de apps</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/patrones.png"><img src="docs/capturas/patrones.png" alt="Patrones detectados"></a>
+      <br><sub><b>Patrones detectados</b></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/capturas/calendario.png"><img src="docs/capturas/calendario.png" alt="Calendario de calor"></a>
+      <br><sub><b>Calendario de calor</b></sub>
+    </td>
+  </tr>
+</table>
 
 ## Características
 
@@ -154,7 +202,8 @@ VlogStudy-App/
 │   ├── util.py          Formato de fechas y duraciones
 │   ├── views/           Pantallas
 │   └── assets/          Icono
-└── tests/               Pruebas unitarias
+├── tests/               Pruebas unitarias
+└── docs/capturas/       Imágenes de este documento
 ```
 
 ## Pruebas
