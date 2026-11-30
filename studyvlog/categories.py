@@ -33,11 +33,20 @@ class Classifier:
 
     def __init__(self, rules=None):
         self.rules = rules or {}
+        self._cache = {}
 
     def _rule(self, key, subject_id):
         return self.rules.get((key, subject_id or "")) or self.rules.get((key, ""))
 
     def category(self, app, site=None, kind=None, subject_id=None):
+        # El historial repite miles de veces las mismas combinaciones.
+        key = (app, site, kind, subject_id)
+        found = self._cache.get(key)
+        if found is None:
+            found = self._cache[key] = self._category(*key)
+        return found
+
+    def _category(self, app, site, kind, subject_id):
         if site:
             found = self._rule(site_key(site), subject_id) or _SITE_DEFAULT.get(site.lower())
             if found:

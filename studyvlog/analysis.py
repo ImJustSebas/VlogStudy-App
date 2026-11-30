@@ -1,7 +1,9 @@
 import datetime as dt
+import math
 import random
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from statistics import mean, median
+from statistics import fmean as mean, median
 
 from .categories import BAD, IGNORE, Classifier
 from .util import DIAS, fmt_clock, fmt_dur
@@ -9,6 +11,14 @@ from .util import DIAS, fmt_clock, fmt_dur
 MIN_GROUP = 5
 MIN_BAND = 3
 RESAMPLES = 800
+# Hasta este tamaño se remuestrea; por encima, la aproximación normal da el mismo intervalo al instante.
+RESAMPLE_LIMIT = 400
+# Con historial abundante solo se mira lo reciente, para seguir los cambios de hábitos.
+RECENT_DAYS = 120
+RECENT_MIN = 60
+# Peso (en sesiones) de la media general al ordenar grupos: evita que gane uno pequeño por suerte.
+PRIOR = 4
+PERSONAL_MIN = 20
 MIN_POINTS = 3
 INTERRUPTIONS = ("manual", "idle", "suspend")
 RETURN_WINDOW = 120
@@ -104,22 +114,54 @@ def session_metrics(session, rows, classifier):
     }
 
 
+def _variance(values, center):
+    return sum((x - center) ** 2 for x in values) / (len(values) - 1) if len(values) > 1 else 0.0
+
+
 def compare(a, b, min_effect=MIN_POINTS, resamples=RESAMPLES):
-    rng = random.Random(1234)
-    diffs = sorted(mean(rng.choices(a, k=len(a))) - mean(rng.choices(b, k=len(b))) for _ in range(resamples))
-    low, high = diffs[int(resamples * 0.05)], diffs[int(resamples * 0.95) - 1]
-    diff = mean(a) - mean(b)
+    """Diferencia de medias con un intervalo del 90 %, con el método adecuado al tamaño de la muestra."""
+    ma, mb = mean(a), mean(b)
+    diff = ma - mb
+    if len(a) + len(b) <= RESAMPLE_LIMIT:
+        rng = random.Random(1234)
+        diffs = sorted(mean(rng.choices(a, k=len(a))) - mean(rng.choices(b, k=len(b))) for _ in range(resamples))
+        low, high = diffs[int(resamples * 0.05)], diffs[int(resamples * 0.95) - 1]
+    else:
+        margin = 1.645 * math.sqrt(_variance(a, ma) / len(a) + _variance(b, mb) / len(b))
+        low, high = diff - margin, diff + margin
     similar = abs(diff) < min_effect
     return {"diff": diff, "low": low, "high": high, "similar": similar,
             "clear": not similar and (low > 0 or high < 0)}
 
 
-def _finding(key, title, text, ready=True):
-    return {"key": key, "title": title, "text": text, "ready": ready}
+def shrunk_mean(values, prior, weight=PRIOR):
+    """Media atraída hacia la general cuanto menos datos haya."""
+    return (sum(values) + prior * weight) / (len(values) + weight)
 
 
-def _missing(key, title, what, need):
-    return _finding(key, title, f"Faltan {need} {'sesión' if need == 1 else 'sesiones'} {what}.", False)
+def recent_window(metrics):
+    """Sesiones recientes si bastan para comparar; si no, todo el historial."""
+    if not metrics:
+        return metrics, False
+    limit = max(m["start"] for m in metrics) - dt.timedelta(days=RECENT_DAYS)
+    recent = [m for m in metrics if m["start"] >= limit]
+    if RECENT_MIN <= len(recent) < len(metrics):
+        return recent, True
+    return metrics, False
+
+
+def _finding(key, title, text, ready=True, progress=None):
+    out = {"key": key, "title": title, "text": text, "ready": ready}
+    if progress is not None:
+        out["progress"] = round(max(0.0, min(1.0, progress)), 3)
+    return out
+
+
+def _missing(key, title, what, need, total=None, hint=""):
+    text = f"Faltan {need} {'sesión' if need == 1 else 'sesiones'} {what}."
+    if hint:
+        text = f"{hint} {text}"
+    return _finding(key, title, text, False, 1 - need / total if total else None)
 
 
 def _confidence(result):
@@ -139,8 +181,15 @@ def hours_findings(metrics, fmt):
     if len(usable) < 2:
         have = sorted((len(v) for v in bands.values()), reverse=True) + [0, 0]
         need = sum(max(0, MIN_BAND - n) for n in have[:2])
-        return [_missing("hours", "Tus mejores horas", "repartidas en al menos dos horarios distintos", need)], None
-    best = max(usable, key=lambda k: mean(m["score"] for m in usable[k]))
+        hint = ""
+        if scored:
+            top = max(bands, key=lambda k: mean(m["score"] for m in bands[k]))
+            hint = (f"Primera señal: tu mejor sesión media va entre las {_band_label(top, fmt)} "
+                    f"({mean(m['score'] for m in bands[top]):.0f}/100).")
+        return [_missing("hours", "Tus mejores horas", "repartidas en al menos dos horarios distintos", need,
+                         MIN_BAND * 2, hint)], None
+    overall = mean(m["score"] for m in scored)
+    best = max(usable, key=lambda k: shrunk_mean([m["score"] for m in usable[k]], overall))
     others = [m["score"] for k, v in usable.items() if k != best for m in v]
     result = compare([m["score"] for m in usable[best]], others)
     if result["similar"]:
@@ -150,7 +199,8 @@ def hours_findings(metrics, fmt):
                 f"{mean(m['score'] for m in usable[best]):.0f}/100 frente a {mean(others):.0f}/100 en otros "
                 f"horarios ({len(usable[best])} sesiones). {_confidence(result)}")
     out = [_finding("hours", "Tus mejores horas", text)]
-    calm = min(usable, key=lambda k: mean(m["pauses_per_hour"] for m in usable[k]))
+    usual = mean(m["pauses_per_hour"] for m in scored)
+    calm = min(usable, key=lambda k: shrunk_mean([m["pauses_per_hour"] for m in usable[k]], usual))
     firsts = [m["first_pause_min"] for m in usable[calm] if m["first_pause_min"] is not None]
     extra = f" Cuando pausas, la primera pausa llega hacia el minuto {median(firsts):.0f}." if firsts else ""
     out.append(_finding("calm_hours", "Cuándo estudias de corrido",
@@ -167,7 +217,8 @@ def weekday_finding(metrics):
     usable = {k: v for k, v in days.items() if len(v) >= MIN_BAND}
     if len(usable) < 2:
         return None
-    best = max(usable, key=lambda k: mean(usable[k]))
+    overall = mean(x for v in usable.values() for x in v)
+    best = max(usable, key=lambda k: shrunk_mean(usable[k], overall))
     others = [x for k, v in usable.items() if k != best for x in v]
     result = compare(usable[best], others)
     if result["similar"]:
@@ -237,7 +288,7 @@ def breaks_finding(sessions, usage, classifier):
                         "para poder compararlas.", False), None
     need = sum(max(0, MIN_GROUP - len(groups[k])) for k in top)
     if need:
-        return _missing("breaks", title, f"con descansos de {top[0]} y {top[1]} min", need), None
+        return _missing("breaks", title, f"con descansos de {top[0]} y {top[1]} min", need, MIN_GROUP * 2), None
     x, y = top
     result = compare([v["share"] for v in groups[x]], [v["share"] for v in groups[y]], min_effect=0.03)
     if result["diff"] < 0:
@@ -267,7 +318,7 @@ def group_finding(key, title, groups, template, need_text):
     if len(top) < 2 or min(len(groups[k]) for k in top) < MIN_GROUP:
         sizes = sorted((len(v) for v in groups.values()), reverse=True) + [0, 0]
         need = sum(max(0, MIN_GROUP - n) for n in sizes[:2])
-        return _missing(key, title, need_text, need), None
+        return _missing(key, title, need_text, need, MIN_GROUP * 2), None
     x, y = sorted(top, key=lambda k: -mean(groups[k]))
     result = compare(groups[x], groups[y])
     if result["similar"]:
@@ -281,7 +332,8 @@ def fatigue_finding(metrics):
     firsts = [m["first_pause_min"] for m in metrics if m["first_pause_min"] is not None and m["study"] >= 60]
     title = "Tu punto de fatiga"
     if len(firsts) < MIN_GROUP:
-        return _missing("fatigue", title, "con alguna pausa", MIN_GROUP - len(firsts)), None
+        hint = f"Primera señal: sueles parar hacia el minuto {median(firsts):.0f}." if firsts else ""
+        return _missing("fatigue", title, "con alguna pausa", MIN_GROUP - len(firsts), MIN_GROUP, hint), None
     value = median(firsts)
     return _finding("fatigue", title, f"Cuando pausas, la primera pausa suele llegar a los {value:.0f} min de "
                     f"estudio ({len(firsts)} sesiones)."), value
@@ -293,14 +345,18 @@ def triggers_finding(sessions, usage, classifier):
         rows = usage.get(s["id"], [])
         if not rows:
             continue
+        begins = [r["start"] for r in rows]
         for start, _secs, reason, kind in _pauses(s):
             if reason not in ("manual", "idle") or kind != "work":
                 continue
+            # Las filas vienen ordenadas: basta mirar hacia atrás desde la pausa.
             recent = None
-            for r in rows:
+            for i in range(bisect_left(begins, start.isoformat()) - 1, -1, -1):
+                r = rows[i]
                 begin = _time(r["start"])
                 if begin < start and (start - begin).total_seconds() - r["secs"] <= 60:
                     recent = r
+                    break
             if recent and classifier.category(recent["app"], recent.get("site"), recent.get("kind"),
                                               s.get("subject_id")) in BAD:
                 hits[recent.get("site") or recent["name"]] += 1
@@ -346,6 +402,92 @@ def goals_finding(metrics, tasks_done):
     return _finding("goals", "Objetivos y tareas", " ".join(parts)) if parts else None
 
 
+def daily_totals(metrics):
+    out = defaultdict(float)
+    for m in metrics:
+        if m["status"] == "ok":
+            out[m["start"].date()] += m["study"]
+    return {day: secs for day, secs in out.items() if secs >= 60}
+
+
+def theil_sen(values):
+    """Pendiente típica entre todos los pares: una semana excepcional no la distorsiona."""
+    slopes = [(values[j] - values[i]) / (j - i) for i in range(len(values)) for j in range(i + 1, len(values))]
+    return median(slopes) if slopes else 0.0
+
+
+def trend_finding(days, today):
+    title = "Tu tendencia"
+    past = {d: v for d, v in days.items() if d <= today}
+    if not past:
+        return None
+    span = (today - min(past)).days + 1
+    if span < 14:
+        return _finding("trend", title, f"Con dos semanas de historial verás si vas a más o a menos. "
+                        f"Llevas {span} {'día' if span == 1 else 'días'}.", False, span / 14)
+
+    def week(back):
+        end = today - dt.timedelta(days=7 * back)
+        return sum(past.get(end - dt.timedelta(days=i), 0.0) for i in range(7))
+
+    if span < 28:
+        now, before = week(0), week(1)
+        if not before:
+            return _finding("trend", title, f"En los últimos 7 días estudiaste {fmt_dur(now)}.")
+        change = (now - before) / before * 100
+        word = "parecido a" if abs(change) < 10 else f"un {abs(change):.0f}% {'más' if change > 0 else 'menos'} que"
+        return _finding("trend", title, f"Los últimos 7 días estudiaste {word} los 7 anteriores "
+                        f"({fmt_dur(now)} y {fmt_dur(before)}). Aún es pronto para hablar de tendencia.")
+    weeks = [week(back) for back in range(min(12, span // 7) - 1, -1, -1)]
+    slope, usual = theil_sen(weeks), median(weeks)
+    if abs(slope) < max(600.0, usual * 0.04):
+        text = f"Tu ritmo es estable: unos {fmt_dur(usual)} por semana."
+    else:
+        text = (f"Tu estudio semanal {'sube' if slope > 0 else 'baja'} unos {fmt_dur(abs(slope))} cada semana "
+                f"(lo habitual son {fmt_dur(usual)}).")
+    return _finding("trend", title, f"{text} Calculado con las últimas {len(weeks)} semanas.")
+
+
+def _quantile(ordered, q):
+    pos = (len(ordered) - 1) * q
+    low = int(pos)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (pos - low)
+
+
+def rhythm_finding(days, today, goal_secs=0):
+    """Constancia y meta realista, medidas sobre las últimas semanas."""
+    title = "Tu ritmo y tu meta"
+    past = [d for d in days if d <= today]
+    if not past:
+        return None
+    window = min(56, (today - min(past)).days + 1)
+    # El día en curso solo cuenta si ya hubo estudio, para no penalizar una mañana sin empezar.
+    recent = [days[d] for d in past if (today - d).days < window]
+    if len(recent) < MIN_GROUP:
+        need = MIN_GROUP - len(recent)
+        return _finding("rhythm", title, f"Faltan {need} {'día' if need == 1 else 'días'} con estudio para conocer "
+                        "tu ritmo.", False, len(recent) / MIN_GROUP)
+    counted = max(len(recent), window if today in days else window - 1)
+    per_week = len(recent) / counted * 7
+    ordered = sorted(recent)
+    text = f"Estudias unos {per_week:.0f} de cada 7 días y un día típico son {fmt_dur(median(ordered))}."
+    suggested = max(15, round(_quantile(ordered, 0.6) / 900) * 15)
+    if goal_secs:
+        hit = sum(1 for v in ordered if v >= goal_secs) / len(ordered)
+        if hit < 0.3 and suggested * 60 < goal_secs:
+            text += (f" Llegas a tu meta el {hit * 100:.0f}% de esos días: con {fmt_dur(suggested * 60)} sería "
+                     "exigente pero alcanzable.")
+        elif hit > 0.85 and suggested * 60 > goal_secs:
+            text += (f" Cumples tu meta el {hit * 100:.0f}% de esos días: puedes subirla a "
+                     f"{fmt_dur(suggested * 60)}.")
+        else:
+            text += f" Cumples tu meta el {hit * 100:.0f}% de esos días."
+    else:
+        text += f" Una meta diaria de {fmt_dur(suggested * 60)} encajaría contigo."
+    return _finding("rhythm", title, text)
+
+
 def recommend(m, context, fmt="24h"):
     if m["distraction_share"] is not None and m["distraction_share"] >= 0.15 and m["distracted"] >= 120:
         name, secs = max(m["culprits"].items(), key=lambda kv: kv[1])
@@ -370,7 +512,14 @@ def recommend(m, context, fmt="24h"):
     music = context.get("music")
     if music and m["music_share"] is not None and ("con música" if m["music_share"] >= 0.5 else "sin música") != music:
         return f"Te concentras mejor {music}. Pruébalo en la próxima sesión."
-    if m["score"] is not None and m["score"] >= 75:
+    history = context.get("scores") or []
+    if m["score"] is not None and len(history) >= PERSONAL_MIN:
+        # Con historial suficiente, «bueno» se mide contra la propia persona y no contra un número fijo.
+        better = bisect_left(history, m["score"]) / len(history)
+        if better >= 0.7 and m["score"] >= 60:
+            return (f"Gran sesión: tu enfoque ({m['score']:.0f}/100) supera al {better * 100:.0f}% de tus sesiones. "
+                    "Repite esta configuración.")
+    elif m["score"] is not None and m["score"] >= 75:
         return f"Sesión sólida (enfoque {m['score']:.0f}/100). Repite esta configuración."
     if m["score"] is not None and m["parts"]:
         weakest = min(m["parts"], key=m["parts"].get)
@@ -383,22 +532,27 @@ def recommend(m, context, fmt="24h"):
     return "Completa al menos un minuto de estudio para recibir una recomendación."
 
 
-def analyze(dataset, session_id=None, time_fmt="24h", habits_enabled=False):
+def analyze(dataset, session_id=None, time_fmt="24h", habits_enabled=False, goal_secs=0, today=None):
     classifier = Classifier(dataset["rules"])
     usage = dataset["usage"]
     sessions = [s for s in dataset["sessions"] if s.get("mode") != "manual"]
     metrics = [session_metrics(s, usage.get(s["id"], []), classifier) for s in sessions]
 
-    findings, hours = hours_findings(metrics, time_fmt)
-    day = weekday_finding(metrics)
+    today = today or dt.date.today()
+    recent, trimmed = recent_window(metrics)
+    recent_ids = {m["id"] for m in recent}
+    sessions_recent = [s for s in sessions if s["id"] in recent_ids]
+
+    findings, hours = hours_findings(recent, time_fmt)
+    day = weekday_finding(recent)
     if day:
         findings.append(day)
-    finding, winner = breaks_finding(sessions, usage, classifier)
+    finding, winner = breaks_finding(sessions_recent, usage, classifier)
     findings.append(finding)
 
     blocks = defaultdict(list)
     music = defaultdict(list)
-    for m in metrics:
+    for m in recent:
         if m["score"] is None:
             continue
         if m["mode"] == "pomodoro" and m["cfg"].get("work"):
@@ -417,11 +571,11 @@ def analyze(dataset, session_id=None, time_fmt="24h", habits_enabled=False):
         "Te concentras mejor {x} ({mx:.0f}/100) que {y} ({my:.0f}/100), según Spotify.",
         "con y sin música en Spotify")
     findings.append(finding)
-    findings.append(fatigue_finding(metrics)[0])
-    trigger = triggers_finding(sessions, usage, classifier)
+    findings.append(fatigue_finding(recent)[0])
+    trigger = triggers_finding(sessions_recent, usage, classifier)
     if trigger:
         findings.append(trigger)
-    started = [m for m in metrics if m["planned"]]
+    started = [m for m in recent if m["planned"]]
     if len(started) >= MIN_GROUP:
         left = sum(1 for m in started if not m["completed"])
         findings.append(_finding("abandon", "Sesiones sin terminar",
@@ -431,9 +585,18 @@ def analyze(dataset, session_id=None, time_fmt="24h", habits_enabled=False):
     if goals:
         findings.append(goals)
     if habits_enabled:
-        findings.extend(habit_findings(metrics, dataset["habits"], dataset["habit_log"]))
+        findings.extend(habit_findings(recent, dataset["habits"], dataset["habit_log"]))
+    if trimmed:
+        note = f" Basado en tus últimos {RECENT_DAYS // 30} meses."
+        for item in findings:
+            if item["ready"] and item["key"] != "goals":
+                item["text"] += note
+    days = daily_totals(metrics)
+    overview = [f for f in (trend_finding(days, today), rhythm_finding(days, today, goal_secs)) if f]
+    findings = overview + findings
 
-    context = {"hours": hours, "break": winner, "music": music_winner}
+    context = {"hours": hours, "break": winner, "music": music_winner,
+               "scores": sorted(m["score"] for m in recent if m["score"] is not None and m["status"] == "ok")}
     tip = None
     target = next((m for m in metrics if m["id"] == session_id), None)
     if target:

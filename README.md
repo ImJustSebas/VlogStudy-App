@@ -99,7 +99,7 @@ Función opcional que se activa en Ajustes. Si un día no marcas un hábito, las
 
 ### Ajustes
 
-- Tema claro, oscuro o del sistema y color de acento.
+- Tema claro, oscuro (negro puro, pensado para pantallas OLED) o del sistema, y color de acento.
 - Zoom de la interfaz (se aplica al reiniciar).
 - Metas, valores por defecto, sonido, formato de hora y secciones visibles.
 - Activar o desactivar el registro de aplicaciones.
@@ -145,6 +145,8 @@ La aplicación comienza vacía. Crea tus materias en la sección **Materias** e 
 
 | Patrón | Qué compara |
 |---|---|
+| Tendencia | Si estudias más o menos que antes, según la pendiente típica de las últimas semanas |
+| Ritmo y meta | Días por semana, duración de un día típico y una meta diaria realista |
 | Mejores horas y mejor día | Índice de enfoque por franja de dos horas y por día de la semana |
 | Cuándo estudias de corrido | Pausas por hora y minuto de la primera pausa |
 | Descansos | Tiempo sin pausar tras cada duración, demora en volver, abandonos y distracciones |
@@ -155,6 +157,15 @@ La aplicación comienza vacía. Crea tus materias en la sección **Materias** e 
 | Hábitos | Tiempo estudiado los días que cumples cada hábito y los que no |
 
 Las comparaciones exigen un mínimo de sesiones por grupo y distinguen entre diferencia consistente, tendencia y sin diferencia.
+
+### Se adapta a tus datos
+
+Todo son cálculos estadísticos en tu equipo, sin inteligencia artificial ni conexión.
+
+- **Con pocos datos** muestra primeras señales y cuánto falta para cada patrón, y evita comparaciones que serían casualidad.
+- **Al ordenar horarios y días**, los grupos pequeños se acercan a tu media general para que una sesión afortunada no gane.
+- **Con muchos datos** los patrones se calculan con los últimos 4 meses (si hay al menos 60 sesiones en ellos), y «gran sesión» se mide contra tus propias sesiones.
+- Las muestras pequeñas se comparan por remuestreo y las grandes con la aproximación normal, mucho más rápida.
 
 Limitaciones: el sitio se deduce del título de la ventana. En sitios poco conocidos puede salir «Otra página», un nombre aproximado o un fragmento corto del título. El nombre de las apps instaladas desde Chrome y de algunas apps de Windows también sale del título de la ventana. En las ventanas InPrivate de Edge no se registra el sitio, pero las de incógnito de Chrome no se pueden distinguir. La música solo se detecta en la aplicación de escritorio de Spotify.
 
@@ -203,6 +214,7 @@ VlogStudy-App/
 │   ├── motion.py        Animaciones al ritmo del monitor
 │   ├── widgets.py       Componentes de interfaz
 │   ├── theme.py         Colores y tema
+│   ├── appearance.py    Negro puro y estilo de la interfaz
 │   ├── activity.py      Detección de inactividad
 │   ├── util.py          Formato de fechas y duraciones
 │   ├── views/           Pantallas

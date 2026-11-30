@@ -11,7 +11,7 @@ def px(n):
 
 
 PALETTES = {
-    "dark": dict(bg="#0d0f14", side="#12151c", surface="#171b24", surface2="#212634", border="#232836",
+    "dark": dict(bg="#000000", side="#000000", surface="#000000", surface2="#121214", border="#1f1f22",
                  text="#e9ebf1", muted="#8e96a8", danger="#ef5b5b", success="#3ecf8e", warn="#f5b84b"),
     "light": dict(bg="#f1f3f8", side="#fafbfd", surface="#ffffff", surface2="#eef0f6", border="#e3e6ee",
                   text="#1a1d27", muted="#667086", danger="#d94646", success="#1c9f67", warn="#bf8312"),
@@ -88,11 +88,12 @@ class Pal:
         base = PALETTES["dark" if dark else "light"]
         self.dark = dark
         self.accent = themeColor().name()
-        self.text = "#ffffff" if dark else "#1a1a1a"
-        self.muted = "#a0a0a8" if dark else "#6b6b73"
-        self.track = "#3a3a3f" if dark else "#e4e4ea"
-        self.border = "#45454b" if dark else "#d6d6dd"
-        self.card = "#2b2b2b" if dark else "#fbfbfb"
+        self.text = "#f5f5f7" if dark else "#1a1a1a"
+        self.muted = "#8e8e93" if dark else "#6b6b73"
+        self.track = "#1c1c1e" if dark else "#e4e4ea"
+        self.border = "#2a2a2e" if dark else "#d6d6dd"
+        self.grid = "#161618" if dark else "#e6e6ec"
+        self.card = "#000000" if dark else "#fbfbfb"
         self.danger, self.success, self.warn = base["danger"], base["success"], base["warn"]
 
 

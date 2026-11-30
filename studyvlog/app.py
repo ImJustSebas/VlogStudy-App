@@ -11,14 +11,14 @@ from PySide6.QtCore import QLockFile, QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import (FluentIcon, FluentWindow, InfoBar, InfoBarPosition, NavigationItemPosition, Theme,
-                            setTheme, setThemeColor)
+                            qconfig, setTheme, setThemeColor)
 
-from . import motion
+from . import appearance, motion
 from .activity import display_required, idle_seconds
 from .analysis import analyze
 from .categories import BAD, IGNORE, Classifier
 from .stats import ALL, Stats
-from .storage import DISCARDED, OK, SHORT, Store, read_dataset, valid_session
+from .storage import DISCARDED, OK, SHORT, Store, read_dataset, usage_snapshot, valid_session
 from .theme import ACCENTS, pal, valid_hex
 from .timeengine import CLOCK_TOLERANCE, WORK, StudyEngine
 from .tracker import UsageRecorder, WindowProbe
@@ -42,6 +42,7 @@ class AnalysisBridge(QObject):
 
 class StudyApp(FluentWindow):
     def __init__(self, store):
+        appearance.install()
         super().__init__()
         self.store = store
         self.engine = StudyEngine()
@@ -71,6 +72,8 @@ class StudyApp(FluentWindow):
         self.setMinimumSize(560, 520)
         self._restore_geometry()
         self.apply_theme(refresh=False)
+        # El tema «sistema» puede cambiar con la aplicación abierta.
+        qconfig.themeChangedFinished.connect(self._apply_surface)
 
         for name, icon, label in NAV:
             self._add_view(name, icon, label)
@@ -132,9 +135,13 @@ class StudyApp(FluentWindow):
         setTheme({"dark": Theme.DARK, "light": Theme.LIGHT}.get(mode, Theme.AUTO))
         accent = self.settings.get("accent")
         setThemeColor(accent if valid_hex(accent) else ACCENTS[0][1])
+        self._apply_surface()
         self._meta_cache = (None, None)
         if refresh:
             QTimer.singleShot(0, self.refresh_current)
+
+    def _apply_surface(self):
+        appearance.apply_window(self)
 
     def refresh_current(self):
         v = self.views.get(self.current_name)
@@ -166,21 +173,27 @@ class StudyApp(FluentWindow):
             return
         self.analyzing = True
         target, self._tip_for = self._tip_for, None
-        args = (self.store.db_path, target, self.settings["time_format"], bool(self.settings["habits_enabled"]))
-        threading.Thread(target=self._analyze, args=args, daemon=True).start()
+        args = (self.store.db_path, target, self.settings["time_format"], bool(self.settings["habits_enabled"]),
+                int(self.settings.get("daily_goal_min", 0)) * 60)
+        threading.Thread(target=self._analyze, args=(self.store.usage_stamp(), *args), daemon=True).start()
 
-    def _analyze(self, db_path, session_id, time_fmt, habits_enabled):
+    def _analyze(self, stamp, db_path, session_id, time_fmt, habits_enabled, goal_secs):
+        usage = None
         try:
-            result = analyze(read_dataset(db_path), session_id, time_fmt, habits_enabled)
+            usage = stamp, usage_snapshot(db_path)
+            result = analyze(read_dataset(db_path), session_id, time_fmt, habits_enabled, goal_secs)
         except Exception:
             self._report_exception(*sys.exc_info())
             result = None
-        self._bridge.done.emit(result)
+        self._bridge.done.emit((result, usage))
 
-    def _analysis_ready(self, result):
+    def _analysis_ready(self, payload):
+        result, usage = payload
         self.analyzing = False
         if self._closing:
             return
+        if usage:
+            self.store.prime_usage(*usage)
         if result:
             self.analysis = result
             self.store.save_analysis(result)
@@ -529,7 +542,8 @@ def main(data_dir=None):
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     qapp = QApplication(sys.argv)
     qapp.setWindowIcon(QIcon(ICON))
-    qapp.setFont(QFont("Segoe UI", 10))
+    appearance.install()
+    qapp.setFont(QFont(appearance.FONTS, 10))
     lock = QLockFile(os.path.join(store.folder, "app.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):

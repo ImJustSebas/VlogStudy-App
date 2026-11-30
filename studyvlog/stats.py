@@ -138,9 +138,10 @@ class Stats:
                 self.by_day[sl.day].append(sl)
         self.first_day = min(self.by_day) if self.by_day else None
         self.last_day = max(self.by_day) if self.by_day else None
+        self._totals = {d: sum(s.secs for s in sl) for d, sl in self.by_day.items()}
 
     def total(self, day):
-        return sum(s.secs for s in self.by_day.get(day, ()))
+        return self._totals.get(day, 0.0)
 
     def total_range(self, a, b):
         d, tot = a, 0.0
@@ -266,11 +267,13 @@ class Stats:
         return rep
 
     def best_hour(self, a, b):
-        rep = self.range_report(a, b)
-        if rep["total"] <= 0:
-            return None
-        h = max(range(24), key=lambda i: rep["by_hour"][i])
-        return h if rep["by_hour"][h] > 0 else None
+        hours = [0.0] * 24
+        for day, slices in self.by_day.items():
+            if a <= day <= b:
+                for s in slices:
+                    add_hours(hours, s.start, s.end)
+        h = max(range(24), key=hours.__getitem__)
+        return h if hours[h] > 0 else None
 
 
 def habit_active(h, day):
@@ -358,7 +361,7 @@ def day_insights(stats, day, today, goal_secs, time_fmt="24h"):
         if d is not None and abs(d) >= 5:
             out.append(f"Estudiaste un {abs(d):.0f}% {'más' if d > 0 else 'menos'} que el día anterior "
                        f"({fmt_dur(rep['total'])} vs {fmt_dur(y)}).")
-    if prev_active:
+    if len(prev_active) >= 3:
         avg = sum(prev_active) / len(prev_active)
         d = pct_delta(rep["total"], avg)
         if d is not None and abs(d) >= 10:
@@ -396,6 +399,8 @@ def day_insights(stats, day, today, goal_secs, time_fmt="24h"):
         else:
             falta = goal_secs - rep["total"]
             out.append(f"Te faltan {fmt_dur(falta)} para la meta diaria de {fmt_dur(goal_secs)}.")
+    if stats.first_day and (day - stats.first_day).days < 3:
+        out.append("Estás empezando: con unos días más podré compararte con tu propio historial y afinar los consejos.")
     if len(rep["by_subject"]) > 1:
         top = max(rep["by_subject"].items(), key=lambda kv: kv[1])
         out.append(f"Tu materia principal ocupó el {top[1] / rep['total'] * 100:.0f}% del tiempo.")
@@ -404,7 +409,7 @@ def day_insights(stats, day, today, goal_secs, time_fmt="24h"):
 
 def range_insights(stats, kind, rep, prev_rep, today, goal_secs, subject_name, time_fmt="24h"):
     out = []
-    label = {"week": "la semana", "month": "el mes", "total": "el total"}[kind]
+    label = {"week": "de la semana", "month": "del mes", "total": "de todo tu historial"}[kind]
     if rep["total"] <= 0:
         return ["Todavía no hay estudio registrado en este periodo."] + honesty_insights(rep)
     out.extend(honesty_insights(rep))
@@ -417,7 +422,7 @@ def range_insights(stats, kind, rep, prev_rep, today, goal_secs, subject_name, t
                        f"{fmt_dur(rep['total'])} vs {fmt_dur(prev_rep['total'])}.")
     if rep["best_day"]:
         d, t = rep["best_day"]
-        out.append(f"Tu mejor día de {label} fue el {DIAS[d.weekday()]} {d.day}, con {fmt_dur(t)}.")
+        out.append(f"Tu mejor día {label} fue el {DIAS[d.weekday()]} {d.day}, con {fmt_dur(t)}.")
     ndays_elapsed = len([x for x in rep["days"] if x <= today])
     if ndays_elapsed and kind != "total":
         out.append(f"Estudiaste {rep['active_days']} de {ndays_elapsed} {_plural(ndays_elapsed, 'día', 'días')} "
@@ -425,7 +430,7 @@ def range_insights(stats, kind, rep, prev_rep, today, goal_secs, subject_name, t
     if goal_secs and kind != "total":
         hit = sum(1 for d, t in zip(rep["days"], rep["totals"]) if t >= goal_secs and d <= today)
         out.append(f"Cumpliste la meta diaria {hit} {_plural(hit, 'vez', 'veces')}.")
-    h = stats.best_hour(rep["start"], rep["end"])
+    h = stats.best_hour(rep["start"], rep["end"]) if rep["sessions"] >= 3 else None
     if h is not None:
         out.append(f"La franja en la que más tiempo estudias es de {fmt_clock(h * 60, time_fmt)} a "
                    f"{fmt_clock(((h + 1) % 24) * 60, time_fmt)}.")
@@ -433,10 +438,18 @@ def range_insights(stats, kind, rep, prev_rep, today, goal_secs, subject_name, t
         out.append(f"Sueles empezar hacia las {fmt_clock(rep['avg_start'], time_fmt)} y terminar hacia las "
                    f"{fmt_clock(rep['avg_end'], time_fmt)}.")
     wd = rep["by_weekday"]
-    if max(wd) > 0 and sum(1 for x in wd if x > 0) > 1:
+    # Con menos de dos semanas, «el día más fuerte» sería casualidad.
+    if max(wd) > 0 and rep["active_days"] >= 10:
         out.append(f"El {DIAS[wd.index(max(wd))]} es tu día más fuerte "
                    f"({fmt_dur(max(wd))} de media).")
     if kind == "total":
+        if stats.first_day and (today - stats.first_day).days >= 59:
+            now = stats.total_range(today - 29 * DAY, today)
+            before = stats.total_range(today - 59 * DAY, today - 30 * DAY)
+            change = pct_delta(now, before)
+            if change is not None and abs(change) >= 5:
+                out.append(f"En los últimos 30 días estudiaste un {abs(change):.0f}% "
+                           f"{'más' if change > 0 else 'menos'} que en los 30 anteriores.")
         out.append(f"Racha actual: {stats.streak(today)} {_plural(stats.streak(today), 'día', 'días')}; "
                    f"mejor racha: {stats.best_streak()}.")
     return out

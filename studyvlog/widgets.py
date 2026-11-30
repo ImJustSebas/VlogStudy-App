@@ -1,11 +1,11 @@
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QIntValidator, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (BodyLabel, CaptionLabel, ColorDialog, FluentIcon, LineEdit, MessageBoxBase,
                             PrimaryPushButton, PushButton, SimpleCardWidget, StrongBodyLabel, SubtitleLabel,
                             TitleLabel, ToolButton, qconfig)
 
-from . import motion
+from . import appearance, motion
 from .theme import SUBJECT_COLORS, pal, valid_hex
 
 
@@ -20,10 +20,39 @@ def clear_layout(layout):
             clear_layout(item.layout())
 
 
+SECONDARY = ("#6b6b73", "#8e8e93")  # texto secundario en claro y en oscuro
+
+
+def secondary(label):
+    label.setTextColor(QColor(SECONDARY[0]), QColor(SECONDARY[1]))
+    return label
+
+
+def display(label, pixels, weight=QFont.DemiBold, tracking=-0.3):
+    """Tipografía de titulares: más grande, algo más junta y con cifras de ancho fijo."""
+    f = QFont([appearance.DISPLAY_FONT, "Segoe UI"])
+    f.setPixelSize(pixels)
+    f.setWeight(weight)
+    f.setLetterSpacing(QFont.AbsoluteSpacing, tracking)
+    f.setFeature(QFont.Tag("tnum"), 1)
+    label.setFont(f)
+    return label
+
+
 def muted(text="", wrap=True):
-    lab = CaptionLabel(text)
+    lab = secondary(CaptionLabel(text))
     lab.setWordWrap(wrap)
     return lab
+
+
+def bullet(color, size=6, line=20):
+    """Viñeta centrada en la primera línea del texto al que acompaña."""
+    box = QWidget()
+    box.setFixedSize(size, line)
+    dot = ColorDot(color, size)
+    dot.setParent(box)
+    dot.move(0, (line - size) // 2)
+    return box
 
 
 def body(text="", wrap=True, bold=False):
@@ -48,7 +77,7 @@ def row_of(*widgets, spacing=8):
 
 
 class Card(SimpleCardWidget):
-    def __init__(self, pad=20, radius=8, parent=None):
+    def __init__(self, pad=20, radius=appearance.CARD_RADIUS, parent=None):
         super().__init__(parent)
         self.setBorderRadius(radius)
         self.v = QVBoxLayout(self)
@@ -59,13 +88,17 @@ class Card(SimpleCardWidget):
         self.v.addWidget(w, **kw)
         return w
 
+    def paintEvent(self, _):
+        appearance.paint_card(self, self.getBorderRadius())
+
     def title(self, text, sub=None):
         row = QHBoxLayout()
-        row.addWidget(StrongBodyLabel(text))
+        row.addWidget(display(StrongBodyLabel(text), 16, tracking=-0.1))
         row.addStretch(1)
         if sub:
-            row.addWidget(CaptionLabel(sub))
+            row.addWidget(secondary(CaptionLabel(sub)), 0, Qt.AlignVCenter)
         self.v.addLayout(row)
+        self.v.addSpacing(4)
 
 
 class Heading(QWidget):
@@ -73,9 +106,9 @@ class Heading(QWidget):
         super().__init__()
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(TitleLabel(text))
+        lay.addWidget(display(TitleLabel(text), 32, QFont.Bold, -0.6))
         lay.addStretch(1)
-        self.sub = CaptionLabel(sub or "")
+        self.sub = secondary(CaptionLabel(sub or ""))
         lay.addWidget(self.sub, 0, Qt.AlignBottom)
 
 
@@ -123,11 +156,11 @@ class FlowGrid(QWidget):
 
 class StatCard(Card):
     def __init__(self, title, value="", sub="", delta="", delta_good=None):
-        super().__init__(pad=16)
-        self.v.setSpacing(4)
-        self.v.addWidget(CaptionLabel(title))
+        super().__init__(pad=18)
+        self.v.setSpacing(6)
+        self.v.addWidget(muted(title, wrap=False))
         row = QHBoxLayout()
-        self.value_l = SubtitleLabel(value)
+        self.value_l = display(SubtitleLabel(value), 25)
         self.delta_l = CaptionLabel("")
         row.addWidget(self.value_l)
         row.addStretch(1)
@@ -135,6 +168,7 @@ class StatCard(Card):
         self.v.addLayout(row)
         self.sub_l = muted(sub)
         self.v.addWidget(self.sub_l)
+        self.v.addStretch(1)
         self.delta_l.setText(delta)
         if delta_good is not None:
             colored(self.delta_l, pal().success if delta_good else pal().danger)
@@ -176,7 +210,11 @@ class Meter(motion.Reveal, QWidget):
         p.drawRoundedRect(r, rad, rad)
         v = max(0.0, min(1.0, self.level)) * motion.out_cubic(self.shown_t)
         if v > 0:
-            p.setBrush(QColor(self.color or c.accent))
+            color = QColor(self.color or c.accent)
+            fill = QLinearGradient(0, 0, max(r.height(), r.width() * v), 0)
+            fill.setColorAt(0, color)
+            fill.setColorAt(1, color.lighter(118))
+            p.setBrush(fill)
             p.drawRoundedRect(QRectF(0, 0, max(r.height(), r.width() * v), r.height()), rad, rad)
 
 

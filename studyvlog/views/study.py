@@ -5,13 +5,15 @@ import time
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, LineEdit, PrimaryPushButton, PushButton,
-                            SegmentedWidget, StrongBodyLabel, SubtitleLabel, SwitchButton, TitleLabel)
+                            SegmentedWidget, StrongBodyLabel, SubtitleLabel, SwitchButton, TitleLabel,
+                            setCustomStyleSheet)
 
 from ..charts import Ring
 from ..stats import ALL
 from ..theme import SUBJECT_COLORS, pal
 from ..util import date_long, fmt_clock, fmt_dur, fmt_hms
-from ..widgets import Card, ColorDot, FlowGrid, Heading, Meter, Stepper, ask_text, colored, confirm, info, muted
+from ..widgets import (Card, ColorDot, FlowGrid, Heading, Meter, Stepper, ask_text, colored, confirm, display,
+                       info, muted)
 from .base import BaseView, set_combo
 from .tasks import TaskList
 
@@ -106,7 +108,7 @@ class StudyView(BaseView):
         if self.subject_id not in ids:
             self.subject_id = last if last in ids else (ids[0] if ids else None)
 
-        card.add(CaptionLabel("Materia"))
+        card.add(muted("Materia", wrap=False))
         row = QHBoxLayout()
         self.subject_sel = ComboBox()
         self.subject_sel.setMinimumWidth(240)
@@ -121,16 +123,19 @@ class StudyView(BaseView):
         if not ids:
             card.add(muted("Crea materias para saber cuánto tiempo dedicas a cada una en tus estadísticas."))
 
-        card.add(CaptionLabel("Objetivo de esta sesión"))
+        card.v.addSpacing(8)
+        card.add(muted("Objetivo de esta sesión", wrap=False))
         goal = LineEdit()
         goal.setPlaceholderText("Por ejemplo: terminar los ejercicios del tema 3 (opcional)")
         goal.setText(self.goal)
         goal.textChanged.connect(lambda text: setattr(self, "goal", text))
         card.add(goal)
+        card.v.addSpacing(8)
         self.task_list = TaskList(app, self.subject_id)
         card.add(self.task_list)
 
-        card.add(CaptionLabel("Modo"))
+        card.v.addSpacing(8)
+        card.add(muted("Modo", wrap=False))
         seg = SegmentedWidget()
         for key, label in MODES:
             seg.addItem(key, label, lambda _=False, k=key: self._on_mode(k))
@@ -149,8 +154,11 @@ class StudyView(BaseView):
         self._build_params()
         self.start_btn = PrimaryPushButton(FluentIcon.PLAY_SOLID if hasattr(FluentIcon, "PLAY_SOLID") else FluentIcon.PLAY,
                                            "Empezar a estudiar")
-        self.start_btn.setFixedHeight(46)
+        self.start_btn.setFixedHeight(48)
+        pill = "PrimaryPushButton{border-radius:24px;font-size:15px}"
+        setCustomStyleSheet(self.start_btn, pill, pill)
         self.start_btn.clicked.connect(self._start)
+        card.v.addSpacing(10)
         card.add(self.start_btn)
         self._validate()
 
@@ -492,7 +500,7 @@ class StudyView(BaseView):
         self.today_goal_l = CaptionLabel("")
         head.addWidget(self.today_goal_l)
         card.v.addLayout(head)
-        self.today_total_l = TitleLabel("0 min")
+        self.today_total_l = display(TitleLabel("0 min"), 34, tracking=-0.6)
         card.add(self.today_total_l)
         self.today_bar = Meter(0, height=10)
         card.add(self.today_bar)

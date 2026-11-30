@@ -3,11 +3,12 @@ import datetime as dt
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QConicalGradient, QFont, QPainter, QPen
+from PySide6.QtGui import (QColor, QConicalGradient, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath,
+                           QPen)
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 from qfluentwidgets import qconfig
 
-from . import motion
+from . import appearance, motion
 from .theme import blend, pal, readable_on
 from .util import DIAS_INICIAL, fmt_clock, fmt_dur, fmt_hour_label
 
@@ -24,10 +25,41 @@ def nice_step(vmax, target=4):
 
 
 def font(px, bold=False):
-    f = QFont("Segoe UI")
+    f = QFont([appearance.TEXT_FONT, "Segoe UI"])
     f.setPixelSize(int(px))
     f.setBold(bold)
     return f
+
+
+def timer_text(p, x, y, s, color, px):
+    """Cifras grandes y finas, de ancho fijo para que el reloj no tiemble al cambiar."""
+    f = QFont([appearance.DISPLAY_FONT, "Segoe UI"])
+    f.setPixelSize(int(px))
+    f.setWeight(QFont.Light)
+    f.setLetterSpacing(QFont.AbsoluteSpacing, -1.0)
+    f.setFeature(QFont.Tag("tnum"), 1)
+    p.setFont(f)
+    p.setPen(QColor(color))
+    p.drawText(QRectF(x - 300, y - px, 600, px * 2), Qt.AlignCenter, s)
+
+
+def bar(p, x0, y0, x1, y1, r, color):
+    """Barra con la parte superior redondeada y un degradado suave."""
+    r = min(r, (x1 - x0) / 2, y1 - y0)
+    path = QPainterPath()
+    path.moveTo(x0, y1)
+    path.lineTo(x0, y0 + r)
+    path.quadTo(x0, y0, x0 + r, y0)
+    path.lineTo(x1 - r, y0)
+    path.quadTo(x1, y0, x1, y0 + r)
+    path.lineTo(x1, y1)
+    path.closeSubpath()
+    base = QColor(color)
+    fill = QLinearGradient(0, y0, 0, y1)
+    fill.setColorAt(0, base.lighter(115))
+    fill.setColorAt(1, base)
+    p.setPen(Qt.NoPen)
+    p.fillPath(path, fill)
 
 
 def rr(p, x0, y0, x1, y1, r, fill, outline=None, width=1):
@@ -135,7 +167,7 @@ class BarChart(Chart):
         v = 0.0
         while v <= top_val + 1e-9:
             y = top + ph - ph * (v * unit / ymax)
-            p.setPen(QPen(QColor(c.border if v else c.muted), 1))
+            p.setPen(QPen(QColor(c.grid if v else c.border), 1))
             p.drawLine(QPointF(left, y), QPointF(w - right, y))
             text(p, left - 6, y, f"{v:g} {'h' if use_h else 'm'}", c.muted, 10, align="right")
             v += step
@@ -158,7 +190,7 @@ class BarChart(Chart):
             for k in range(len(segs) - 1, -1, -1):
                 col, y0, y1 = segs[k]
                 if k == len(segs) - 1 and y1 - y0 >= 3:
-                    rr(p, cx - bw / 2, y0, cx + bw / 2, y1 + r, r, col)
+                    bar(p, cx - bw / 2, y0, cx + bw / 2, y1, r, col)
                 else:
                     p.setPen(Qt.NoPen)
                     p.setBrush(QColor(col))
@@ -168,7 +200,7 @@ class BarChart(Chart):
                      bool(it.get("bold")))
             tip = it.get("tip") or f"{it['label']}: {fmt_dur(totals[i])}"
             self.hits.append((cx - slot / 2, top, cx + slot / 2, top + ph + 20, tip))
-        p.setPen(QPen(QColor(c.muted), 1))
+        p.setPen(QPen(QColor(c.border), 1))
         p.drawLine(QPointF(left, base), QPointF(w - right, base))
         if self.goal and self.goal <= ymax:
             y = top + ph - ph * (self.goal / ymax)
@@ -227,7 +259,10 @@ class TimelineChart(Chart):
         p.setBrush(QColor(c.text))
         for x in (xa, xb):
             p.drawEllipse(QPointF(x, ys), 3.5, 3.5)
-        text(p, (xa + xb) / 2, ys - 11, f"{fmt_clock(first, self.time_fmt)}  →  {fmt_clock(last, self.time_fmt)}",
+        label = f"{fmt_clock(first, self.time_fmt)}  →  {fmt_clock(last, self.time_fmt)}"
+        # El rótulo no debe salirse cuando la sesión está pegada a un borde.
+        half = QFontMetrics(font(11, True)).horizontalAdvance(label) / 2 + 2
+        text(p, min(max((xa + xb) / 2, half), w - half), ys - 11, label,
              c.text, 11, True)
 
 
@@ -391,6 +426,6 @@ class Ring(QWidget):
             p.setBrush(QColor("#ffffff"))
             knob = thick * (0.2 + 0.06 * self.breath)
             p.drawEllipse(tip, knob, knob)
-        text(p, cx, cy - 6, self.main, c.text, max(24, int(size / 5.2)), True)
+        timer_text(p, cx, cy - 6, self.main, c.text, max(28, int(size / 4.4)))
         if self.sub:
             text(p, cx, cy + size * 0.17, self.sub, c.muted, 15)

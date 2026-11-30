@@ -114,7 +114,7 @@ class SettingsView(BaseView):
         g = self.group("Estudio")
         self.spin(g, F.FLAG if hasattr(F, "FLAG") else F.CERTIFICATE, "Meta diaria (minutos)",
                   "0 desactiva la meta. Se muestra en Hoy y en las gráficas.",
-                  lambda: s["daily_goal_min"], lambda v: self.set("daily_goal_min", v), 0, 1440, 15)
+                  lambda: s["daily_goal_min"], self._set_goal, 0, 1440, 15)
         self.spin(g, F.STOP_WATCH, "Pomodoro · trabajo (min)", None, lambda: s["pomodoro"]["work"],
                   lambda v: self.nested("pomodoro", "work", v), 1, 240, 5)
         self.spin(g, F.CAFE if hasattr(F, "CAFE") else F.PAUSE, "Pomodoro · descanso (min)", None,
@@ -189,6 +189,10 @@ class SettingsView(BaseView):
         b = PushButton(text)
         b.clicked.connect(cmd)
         return b
+
+    def _set_goal(self, value):
+        self.set("daily_goal_min", value)
+        self.app.request_analysis()
 
     def _set_theme(self, mode):
         self.set("theme", mode)

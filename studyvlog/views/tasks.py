@@ -1,8 +1,8 @@
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import CaptionLabel, CheckBox, FluentIcon, LineEdit, PushButton, TransparentToolButton
+from qfluentwidgets import CheckBox, FluentIcon, LineEdit, PushButton, TransparentToolButton
 
-from ..widgets import clear_layout
+from ..widgets import clear_layout, muted
 
 
 class TaskList(QWidget):
@@ -13,7 +13,7 @@ class TaskList(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(4)
-        v.addWidget(CaptionLabel("Tareas"))
+        v.addWidget(muted("Tareas", wrap=False))
         self.items = QVBoxLayout()
         v.addLayout(self.items)
         row = QHBoxLayout()

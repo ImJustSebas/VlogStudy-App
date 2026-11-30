@@ -4,6 +4,7 @@ import time
 from collections import defaultdict
 
 from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, LineEdit, MessageBoxBase, PushButton,
                             SegmentedWidget, StrongBodyLabel, SubtitleLabel, TitleLabel,
@@ -20,7 +21,8 @@ from ..theme import blend, pal
 from ..timeengine import manual_record
 from ..util import (DIAS, DIAS_CORTOS, add_months, date_long, date_short, fmt_clock, fmt_delta, fmt_dur,
                     fmt_hour_label, month_label, pct_delta)
-from ..widgets import Card, ColorDot, FlowGrid, Meter, SplitBar, StatCard, Stepper, colored, confirm, muted
+from ..widgets import (Card, ColorDot, FlowGrid, Meter, SplitBar, StatCard, Stepper, bullet, colored, confirm,
+                       display, muted)
 from .base import BaseView, set_combo
 from .study import MODE_NAMES
 
@@ -119,7 +121,7 @@ class StatsView(BaseView):
         tl = QVBoxLayout(top)
         tl.setContentsMargins(28, 20, 28, 6)
         tl.setSpacing(10)
-        tl.addWidget(TitleLabel("Estadísticas"))
+        tl.addWidget(display(TitleLabel("Estadísticas"), 32, QFont.Bold, -0.6))
         ctl = QHBoxLayout()
         self.seg = SegmentedWidget()
         for k, label in KINDS:
@@ -353,7 +355,7 @@ class StatsView(BaseView):
         for line in lines:
             row = QHBoxLayout()
             row.setSpacing(8)
-            row.addWidget(ColorDot(pal().accent, 8), 0, Qt.AlignTop)
+            row.addWidget(bullet(pal().accent), 0, Qt.AlignTop)
             lab = BodyLabel(line)
             lab.setWordWrap(True)
             row.addWidget(lab, 1)
@@ -400,7 +402,7 @@ class StatsView(BaseView):
             self.bar_row(c, r["habit"]["name"], f"{r['done']}/{r['due']} días · {rate * 100:.0f}%", rate,
                          p.success if rate >= 0.8 else (p.warn if rate >= 0.5 else p.danger))
             if r["missed"]:
-                shown = [f"{DIAS_CORTOS[d.weekday()]} {d.day}" for d in r["missed"][:8]]
+                shown = [f"{DIAS_CORTOS[d.weekday()]} {d.day}" for d in r["missed"][-8:]]
                 more = f" (+{len(r['missed']) - 8})" if len(r["missed"]) > 8 else ""
                 c.add(colored(muted("Faltó: " + ", ".join(shown) + more), p.danger))
 
@@ -432,8 +434,9 @@ class StatsView(BaseView):
             return
         meta = app.subject_meta()
         flt = self.ui["flt"]
+        first, last = a.isoformat(), b.isoformat()
         rows = [s for s in app.store.data["sessions"]
-                if a <= dt.datetime.fromisoformat(s["start"]).date() <= b and (flt == ALL or s.get("subject_id") == flt)]
+                if first <= s["start"][:10] <= last and (flt == ALL or s.get("subject_id") == flt)]
         rows.sort(key=lambda s: s["start"], reverse=True)
         c = self.card("Sesiones", f"{len(rows)} en total" if rows else None)
         fmt = app.settings["time_format"]
@@ -502,7 +505,9 @@ class StatsView(BaseView):
         live = (eng.sid, (eng.subject or {}).get("id")) if eng.active else None
         classifier = Classifier(app.store.category_rules())
         items, by_category, music = defaultdict(float), defaultdict(float), 0.0
-        for r in app.store.usage_summary(a, b, self.ui["flt"], live):
+        # El total abarca todo: así se aprovecha el resumen ya calculado en segundo plano.
+        span = (None, None) if self.ui["kind"] == "total" else (a, b)
+        for r in app.store.usage_summary(*span, self.ui["flt"], live):
             category = classifier.category(r["app"], r["site"], r["kind"], r["subject_id"])
             if category == IGNORE:
                 continue
@@ -533,7 +538,10 @@ class StatsView(BaseView):
         if not findings:
             c.add(muted("Analizando tus sesiones…"))
             return
-        for f in sorted(findings, key=lambda x: not x["ready"]):
+        ready = sum(1 for f in findings if f["ready"])
+        c.add(muted(f"{ready} de {len(findings)} listos. Cuanto más estudies, más se ajustan a ti."))
+        for f in sorted(findings, key=lambda x: (not x["ready"], -x.get("progress", 0))):
+            c.v.addSpacing(6)
             c.add(StrongBodyLabel(f["title"]))
             if f["ready"]:
                 label = BodyLabel(f["text"])
@@ -541,6 +549,8 @@ class StatsView(BaseView):
                 c.add(label)
             else:
                 c.add(muted(f["text"]))
+                if f.get("progress") is not None:
+                    c.add(Meter(f["progress"], None, 4))
 
     def _manual(self, day):
         d = ManualDialog(self.app, day)

@@ -174,6 +174,34 @@ def valid_session(s, allow_empty=False):
         return False
 
 
+def finished_usage(con, a=None, b=None):
+    """Tiempo por app, sitio y materia de las sesiones terminadas, entre las fechas a y b."""
+    where, args = [], []
+    if a is not None:
+        where.append("start >= ?")
+        args.append(a.isoformat())
+    if b is not None:
+        where.append("start < ?")
+        args.append((b + dt.timedelta(days=1)).isoformat())
+    # Se agrupa primero por sesión para cruzar con la tabla de sesiones muchas menos filas.
+    sql = ("WITH g AS (SELECT session_id, app, name, site, kind, track IS NOT NULL AS music, SUM(secs) AS total "
+           f"FROM usage {'WHERE ' + ' AND '.join(where) if where else ''} "
+           "GROUP BY session_id, app, name, site, kind, music) "
+           "SELECT g.app, g.name, g.site, g.kind, s.subject_id, g.music, SUM(g.total) "
+           "FROM g JOIN sessions s ON s.id = g.session_id WHERE s.status = ? GROUP BY 1, 2, 3, 4, 5, 6")
+    return [{"app": app, "name": name, "site": site, "kind": kind, "subject_id": sid, "music": bool(music),
+             "secs": secs} for app, name, site, kind, sid, music, secs in con.execute(sql, args + [OK])]
+
+
+def usage_snapshot(db_path):
+    """Resumen de todo el historial con una conexión propia, para calcularlo fuera del hilo de la interfaz."""
+    con = sqlite3.connect(db_path, timeout=10)
+    try:
+        return finished_usage(con)
+    finally:
+        con.close()
+
+
 def read_dataset(db_path):
     con = sqlite3.connect(db_path, timeout=10)
     try:
@@ -209,6 +237,8 @@ class Store:
         self.db_path = os.path.join(self.folder, DB_NAME)
         self.backup_dir = os.path.join(self.folder, "backups")
         self.rev = 0
+        self._usage_cache = (None, {})
+        self._usage_rev = 0
         self.warnings = []
         self.settings = _merge(DEFAULT_SETTINGS, _read_json(self.settings_path))
         self.db = self._open()
@@ -429,6 +459,7 @@ class Store:
             cur = self.db.execute(
                 f"INSERT INTO usage({','.join(USAGE_COLS)}) VALUES({','.join('?' * len(USAGE_COLS))})",
                 [row.get(c) for c in USAGE_COLS])
+        self._touch_usage(row.get("session_id"))
         return cur.lastrowid
 
     def update_usage(self, row_id, secs):
@@ -436,6 +467,7 @@ class Store:
             self.db.execute("UPDATE usage SET secs=? WHERE id=?", (round(secs, 1), row_id))
 
     def trim_usage(self, session_id, cut):
+        self._touch_usage(session_id)
         rows = self.db.execute("SELECT id, start, secs FROM usage WHERE session_id=?", (session_id,)).fetchall()
         with self.db:
             for row_id, start, secs in rows:
@@ -446,26 +478,47 @@ class Store:
                     self.db.execute("UPDATE usage SET secs=? WHERE id=?", (round(keep, 1), row_id))
 
     def usage_summary(self, a=None, b=None, subject="*", live_session=None):
-        sql = ("SELECT u.app, u.name, u.site, u.kind, s.subject_id, u.track IS NOT NULL, SUM(u.secs) "
-               "FROM usage u LEFT JOIN sessions s ON s.id = u.session_id "
-               "WHERE (s.status = ? OR u.session_id = ?)")
-        args = [OK, live_session[0] if live_session else None]
-        if a is not None:
-            sql += " AND u.start >= ?"
-            args.append(a.isoformat())
-        if b is not None:
-            sql += " AND u.start < ?"
-            args.append((b + dt.timedelta(days=1)).isoformat())
-        sql += " GROUP BY 1, 2, 3, 4, 5, 6"
-        out = []
-        for app, name, site, kind, sid, music, secs in self.db.execute(sql, args):
-            if sid is None and live_session:
-                sid = live_session[1]
-            if subject != "*" and sid != subject:
-                continue
-            out.append({"app": app, "name": name, "site": site, "kind": kind, "subject_id": sid,
-                        "music": bool(music), "secs": secs})
+        """Tiempo por app y sitio. Lo ya terminado se recuerda: con años de registro es costoso de sumar."""
+        cache = self._finished_cache()
+        if (a, b) not in cache:
+            cache[(a, b)] = finished_usage(self.db, a, b)
+        out = [dict(r) for r in cache[(a, b)] if subject == "*" or r["subject_id"] == subject]
+        if live_session and (subject == "*" or live_session[1] == subject):
+            out.extend(self._live_usage(live_session, a, b))
         return out
+
+    def usage_stamp(self):
+        return id(self.db), self.rev, self._usage_rev
+
+    def prime_usage(self, stamp, rows):
+        """Guarda un resumen calculado en segundo plano, si los datos no han cambiado desde entonces."""
+        if stamp == self.usage_stamp():
+            self._finished_cache()[(None, None)] = rows
+
+    def _finished_cache(self):
+        if self._usage_cache[0] != self.usage_stamp():
+            self._usage_cache = (self.usage_stamp(), {})
+        return self._usage_cache[1]
+
+    def _is_finished(self, session_id):
+        return any(s["id"] == session_id for s in reversed(self.data["sessions"]))
+
+    def _live_usage(self, live_session, a, b):
+        session_id, subject_id = live_session
+        if self._is_finished(session_id):
+            return []
+        first = a.isoformat() if a else ""
+        last = (b + dt.timedelta(days=1)).isoformat() if b else "9999"
+        rows = self.db.execute(
+            "SELECT app, name, site, kind, track IS NOT NULL, SUM(secs) FROM usage "
+            "WHERE session_id = ? AND start >= ? AND start < ? GROUP BY 1, 2, 3, 4, 5", (session_id, first, last))
+        return [{"app": app, "name": name, "site": site, "kind": kind, "subject_id": subject_id,
+                 "music": bool(music), "secs": secs} for app, name, site, kind, music, secs in rows]
+
+    def _touch_usage(self, session_id):
+        # La sesión en curso no forma parte de lo recordado: solo invalida cambiar una ya terminada.
+        if self._is_finished(session_id):
+            self._usage_rev += 1
 
     def category_rules(self):
         return {(k, s): c for k, s, c in self.db.execute("SELECT key, subject_id, category FROM categories")}
