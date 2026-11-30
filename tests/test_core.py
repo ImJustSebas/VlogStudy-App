@@ -201,7 +201,7 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(r["sessions"], 3)
         self.assertEqual(r["by_hour"][9], 3600)
         self.assertEqual(r["by_hour"][10], 1800)
-        self.assertAlmostEqual(r["efficiency"], 7200 / 19800)
+        self.assertAlmostEqual(r["efficiency"], 1.0)
 
     def test_midnight_split(self):
         d = dt.date(2026, 11, 24)
@@ -263,17 +263,23 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(states["Leer"], "pending")
             st2.remove_habit(h["id"], today)
             self.assertEqual(habits_for_day(st2.data, today, today), [])
+            st.close()
+            st2.close()
 
     def test_corrupt_file_recovers(self):
         with tempfile.TemporaryDirectory() as tmp:
             st = Store(tmp)
             st.add_session(rec(dt.date(2026, 11, 24), 9, 0, 30))
             st.add_session(rec(dt.date(2026, 11, 24), 10, 0, 30))
-            with open(st.data_path, "w") as f:
-                f.write("{roto")
+            st.backup()
+            st.close()
+            with open(st.db_path, "wb") as f:
+                f.write(b"roto" * 1000)
             st2 = Store(tmp)
-            self.assertEqual(len(st2.data["sessions"]), 1)
+            self.assertEqual(len(st2.data["sessions"]), 2)
+            self.assertTrue(st2.warnings)
             st2.export_csv(os.path.join(tmp, "x.csv"))
+            st2.close()
 
 
 if __name__ == "__main__":

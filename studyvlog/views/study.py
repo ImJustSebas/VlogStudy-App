@@ -1,10 +1,11 @@
 import datetime as dt
+import random
 import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, PrimaryPushButton, PushButton,
-                            SegmentedWidget, StrongBodyLabel, SubtitleLabel, TitleLabel)
+from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, LineEdit, PrimaryPushButton, PushButton,
+                            SegmentedWidget, StrongBodyLabel, SubtitleLabel, SwitchButton, TitleLabel)
 
 from ..charts import Ring
 from ..stats import ALL
@@ -12,6 +13,7 @@ from ..theme import SUBJECT_COLORS, pal
 from ..util import date_long, fmt_clock, fmt_dur, fmt_hms
 from ..widgets import Card, ColorDot, FlowGrid, Heading, Meter, Stepper, ask_text, colored, confirm, info, muted
 from .base import BaseView, set_combo
+from .tasks import TaskList
 
 MODES = [("pomodoro", "Pomodoro"), ("timer", "Temporizador"), ("stopwatch", "Cronómetro")]
 MODE_NAMES = {"pomodoro": "Pomodoro", "timer": "Temporizador", "stopwatch": "Cronómetro", "manual": "Manual"}
@@ -37,6 +39,8 @@ class StudyView(BaseView):
         if self.mode not in MODE_NAMES:
             self.mode = "pomodoro"
         self.spins, self.ring = {}, None
+        self.goal = ""
+        self.exp_spins = {}
         self.heading = Heading("Estudiar", date_long(app.today()))
         self.v.addWidget(self.heading)
         self.main_w = QWidget()
@@ -96,7 +100,7 @@ class StudyView(BaseView):
         self.subject_sel = ComboBox()
         self.subject_sel.setMinimumWidth(240)
         set_combo(self.subject_sel, self._subject_options(), self.subject_id)
-        self.subject_sel.currentIndexChanged.connect(lambda _: setattr(self, "subject_id", self.subject_sel.currentData()))
+        self.subject_sel.currentIndexChanged.connect(lambda _: self._on_subject(self.subject_sel.currentData()))
         row.addWidget(self.subject_sel)
         add = PushButton(FluentIcon.ADD, "Nueva materia")
         add.clicked.connect(self._quick_subject)
@@ -105,6 +109,15 @@ class StudyView(BaseView):
         card.v.addLayout(row)
         if not ids:
             card.add(muted("Crea materias para saber cuánto tiempo dedicas a cada una en tus estadísticas."))
+
+        card.add(CaptionLabel("Objetivo de esta sesión"))
+        goal = LineEdit()
+        goal.setPlaceholderText("Por ejemplo: terminar los ejercicios del tema 3 (opcional)")
+        goal.setText(self.goal)
+        goal.textChanged.connect(lambda text: setattr(self, "goal", text))
+        card.add(goal)
+        self.task_list = TaskList(app, self.subject_id)
+        card.add(self.task_list)
 
         card.add(CaptionLabel("Modo"))
         seg = SegmentedWidget()
@@ -130,6 +143,10 @@ class StudyView(BaseView):
         card.add(self.start_btn)
         self._validate()
 
+    def _on_subject(self, subject_id):
+        self.subject_id = subject_id
+        self.task_list.set_subject(subject_id)
+
     def _on_mode(self, m):
         self.mode = m
         self.help_l.setText(MODE_HELP[m])
@@ -149,7 +166,7 @@ class StudyView(BaseView):
         s = self.app.settings
         self.clear(self.params)
         self.spins = {}
-        self.pills = []
+        self.exp_spins = {}
         if self.mode == "stopwatch":
             return
         grid = FlowGrid(min_col=150, gap=14)
@@ -176,12 +193,56 @@ class StudyView(BaseView):
             self.spins[key] = sp
             grid.add(box)
         self.params.addWidget(grid)
+        if self.mode == "pomodoro":
+            self._build_experiment()
         self.summary_l = BodyLabel("")
         self.summary_l2 = muted("")
         self.params.addSpacing(8)
         self.params.addWidget(self.summary_l)
         self.params.addWidget(self.summary_l2)
         self._summary()
+
+    def _build_experiment(self):
+        exp = self.app.settings["experiment"]
+        row = QHBoxLayout()
+        row.addWidget(BodyLabel("Modo experimento"))
+        self.exp_switch = SwitchButton()
+        self.exp_switch.setOnText("Sí")
+        self.exp_switch.setOffText("No")
+        self.exp_switch.setChecked(bool(exp["enabled"]))
+        row.addWidget(self.exp_switch)
+        row.addStretch(1)
+        self.params.addSpacing(8)
+        self.params.addLayout(row)
+        self.params.addWidget(muted("Alterna al azar entre dos descansos para descubrir cuál te funciona mejor."))
+        self.exp_box = QWidget()
+        lay = QHBoxLayout(self.exp_box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        for key, label in (("a", "Descanso A (min)"), ("b", "Descanso B (min)")):
+            col = QVBoxLayout()
+            col.addWidget(CaptionLabel(label))
+            sp = Stepper()
+            sp.setRange(1, 120)
+            sp.setValue(exp[key])
+            sp.setMinimumWidth(140)
+            sp.valueChanged.connect(lambda _: self._summary())
+            col.addWidget(sp)
+            self.exp_spins[key] = sp
+            lay.addLayout(col)
+        lay.addStretch(1)
+        self.params.addWidget(self.exp_box)
+        self.exp_box.setVisible(bool(exp["enabled"]))
+        self.spins["break"].setEnabled(not exp["enabled"])
+        self.exp_switch.checkedChanged.connect(self._on_experiment)
+
+    def _on_experiment(self, on):
+        self.app.settings["experiment"]["enabled"] = bool(on)
+        self.exp_box.setVisible(bool(on))
+        self.spins["break"].setEnabled(not on)
+        self._summary()
+
+    def _experimenting(self):
+        return self.mode == "pomodoro" and bool(self.exp_spins) and bool(self.app.settings["experiment"]["enabled"])
 
     def _cfg(self):
         return {k: sp.value() for k, sp in self.spins.items()}
@@ -194,7 +255,12 @@ class StudyView(BaseView):
             w, b, n = cfg["work"], cfg["break"], cfg["cycles"]
             total_study = w * n * 60
             self.summary_l.setText(f"Estudio total: {fmt_dur(total_study)}")
-            self.summary_l2.setText(f"Con descansos: {fmt_dur(total_study + b * (n - 1) * 60)}")
+            if self._experimenting():
+                x, y = self.exp_spins["a"].value(), self.exp_spins["b"].value()
+                self.summary_l2.setText(f"Descanso de esta sesión: {x} o {y} min, elegido al azar"
+                                        if x != y else "Elige dos descansos distintos")
+            else:
+                self.summary_l2.setText(f"Con descansos: {fmt_dur(total_study + b * (n - 1) * 60)}")
         else:
             mins = cfg["hours"] * 60 + cfg["minutes"]
             self.summary_l.setText(f"Duración: {fmt_dur(mins * 60)}" if mins else "Elige al menos 1 minuto")
@@ -208,6 +274,8 @@ class StudyView(BaseView):
         if self.mode == "timer" and self.spins:
             cfg = self._cfg()
             ok = cfg["hours"] * 60 + cfg["minutes"] > 0
+        if self._experimenting():
+            ok = self.exp_spins["a"].value() != self.exp_spins["b"].value()
         self.start_btn.setEnabled(ok)
 
     def _start(self):
@@ -218,15 +286,30 @@ class StudyView(BaseView):
         s["last_mode"], s["last_subject"] = self.mode, self.subject_id
         if self.mode == "pomodoro":
             s["pomodoro"] = {"work": cfg["work"], "break": cfg["break"], "cycles": cfg["cycles"]}
+            if self._experimenting():
+                self._draw_break(cfg)
         elif self.mode == "timer":
             s["timer"] = {"hours": cfg["hours"], "minutes": cfg["minutes"]}
         app.store.save_settings()
         try:
-            app.start_session(self.mode, subject, cfg)
+            app.start_session(self.mode, subject, cfg, goal=self.goal)
         except ValueError as e:
             info(app, "No se pudo empezar", str(e))
             return
+        self.goal = ""
         self.render()
+
+    def _draw_break(self, cfg):
+        exp = self.app.settings["experiment"]
+        pair = [self.exp_spins["a"].value(), self.exp_spins["b"].value()]
+        exp["a"], exp["b"] = pair
+        queue = exp.get("queue") or []
+        if not queue or any(x not in pair for x in queue):
+            queue = random.sample(pair, 2)
+        cfg["break"] = queue.pop(0)
+        cfg["experiment"] = pair
+        exp["queue"] = queue
+        self.app.store.save_settings()
 
     def _render_running(self):
         app = self.app
@@ -242,6 +325,8 @@ class StudyView(BaseView):
         self.mode_l = CaptionLabel("")
         head.addWidget(self.mode_l)
         card.v.addLayout(head)
+        if eng.goal:
+            card.add(muted(f"Objetivo: {eng.goal}"))
         self.ring = Ring(300)
         card.add(self.ring)
         self.info_l = muted("", wrap=False)
@@ -262,6 +347,7 @@ class StudyView(BaseView):
         dis.clicked.connect(self._discard)
         grid.add(dis)
         card.add(grid)
+        card.add(TaskList(app, (eng.subject or {}).get("id"), eng.sid))
         self._update_running()
 
     def _update_running(self):
@@ -318,7 +404,7 @@ class StudyView(BaseView):
 
     def _discard(self):
         if confirm(self.app, "Descartar sesión",
-                   "La sesión en curso se borrará y no contará en tus estadísticas.", "Descartar",
+                   "La sesión en curso no aparecerá en tu historial ni sumará a tus totales.", "Descartar",
                    danger=True) and self.app.engine.active:
             self.app.discard_session()
 
@@ -329,8 +415,8 @@ class StudyView(BaseView):
         self.main.addWidget(card)
         if res.get("too_short"):
             card.add(SubtitleLabel("Sesión demasiado corta"))
-            card.add(muted(f"Duró {fmt_dur(res['seconds'])} y el mínimo para guardar es {fmt_dur(res['min'])}, así "
-                           "que no se registró. Puedes cambiar este valor en Ajustes."))
+            card.add(muted(f"Duró {fmt_dur(res['seconds'])} y el mínimo es {fmt_dur(res['min'])}, así que no suma "
+                           "a tus totales. Puedes cambiar este valor en Ajustes."))
         else:
             title = "¡Sesión completada!" if res.get("completed") else "Sesión guardada"
             card.add(colored(SubtitleLabel(title), pal().success))
@@ -350,9 +436,37 @@ class StudyView(BaseView):
                 lay.addWidget(StrongBodyLabel(value))
                 grid.add(box)
             card.add(grid)
+            self._add_feedback(card, res)
         btn = PrimaryPushButton(FluentIcon.ADD, "Nueva sesión")
         btn.clicked.connect(self._new)
         card.add(btn)
+
+    def _add_feedback(self, card, res):
+        tip = res.get("tip") or ("Analizando tu sesión…" if self.app.analyzing else None)
+        if tip:
+            card.add(StrongBodyLabel("Recomendación"))
+            label = BodyLabel(tip)
+            label.setWordWrap(True)
+            card.add(label)
+        scale = [(n, str(n)) for n in range(1, 6)]
+        questions = [("focus", "¿Qué tan concentrado estuviste? (1 poco, 5 mucho)", scale),
+                     ("fatigue", "¿Qué tan cansado terminaste? (1 nada, 5 mucho)", scale)]
+        if res.get("goal"):
+            questions.append(("goal", f"¿Cumpliste tu objetivo? «{res['goal']}»",
+                              [("yes", "Sí"), ("partial", "En parte"), ("no", "No")]))
+        rating = res.get("rating") or {}
+        for key, text, options in questions:
+            card.add(muted(text))
+            seg = SegmentedWidget()
+            for value, label in options:
+                seg.addItem(str(value), label,
+                            lambda _=False, k=key, v=value, sid=res["id"]: self.app.rate_session(sid, k, v))
+            if key in rating:
+                seg.setCurrentItem(str(rating[key]))
+            row = QHBoxLayout()
+            row.addWidget(seg)
+            row.addStretch(1)
+            card.v.addLayout(row)
 
     def _new(self):
         self.app.last_result = None

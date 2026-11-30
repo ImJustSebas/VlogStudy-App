@@ -135,13 +135,19 @@ class SettingsView(BaseView):
         self.switch(g, F.ZOOM_IN if hasattr(F, "ZOOM_IN") else F.INFO, "Traer la ventana al frente al terminar una fase",
                     None, "notify")
         self.switch(g, F.ACCEPT, "Confirmar antes de terminar una sesión", None, "confirm_stop")
-        self.spin(g, F.HISTORY, "Duración mínima para guardar (segundos)", "Las sesiones más cortas no se registran.",
+        self.spin(g, F.HISTORY, "Duración mínima para guardar (segundos)", "Las sesiones más cortas no suman a tus totales.",
                   lambda: s["min_save_seconds"], lambda v: self.set("min_save_seconds", v), 0, 3600, 30)
 
         self.spin(g, F.HISTORY, "Pausar por inactividad (minutos)",
                   "Sin teclado ni ratón durante este tiempo, la sesión se pausa y ese rato no cuenta. "
-                  "Un minuto antes recibes un aviso.",
+                  "Un minuto antes recibes un aviso. Con un video en pantalla en una app que no sea de distracción, "
+                  "no se pausa (máximo 90 min).",
                   lambda: s["idle_limit_min"], lambda v: self.set("idle_limit_min", v), 3, 60, 1)
+
+        g = self.group("Registro de actividad")
+        self.switch(g, F.APPLICATION, "Registrar las apps que usas al estudiar",
+                    "Solo durante las sesiones y solo en este equipo: app, nombre del sitio web y canción de Spotify.",
+                    "track_activity")
 
         g = self.group("Estadísticas")
         self.row(g, F.CALENDAR, "La semana empieza el", None,
@@ -150,6 +156,9 @@ class SettingsView(BaseView):
                  self.segmented([("24h", "24 h"), ("12h", "12 h")], s["time_format"],
                                 lambda v: self.set("time_format", v)))
         self.switch(g, F.CHAT, "Frases inteligentes", "Comparaciones y observaciones sobre tus datos.", "show_insights")
+        self.switch(g, F.SPEED_HIGH, "Enfoque y patrones", "Índice de enfoque y comparaciones entre tus sesiones.",
+                    "show_performance")
+        self.switch(g, F.APPLICATION, "Apps y sitios", None, "show_apps")
         self.switch(g, F.HISTORY, "Línea de tiempo del día", None, "show_timeline")
         self.switch(g, F.PIE_SINGLE, "Distribución por hora", None, "show_hour_chart")
         self.switch(g, F.TAG, "Desglose por materia", None, "show_subjects")
@@ -169,7 +178,7 @@ class SettingsView(BaseView):
                  self._btn("Crear respaldo", self._backup), self._btn("Importar", self._import))
         reset = self._btn("Borrar todo…", self._reset)
         reset.setStyleSheet("PushButton{color:#d94646}")
-        self.row(g, F.DELETE, "Borrar todos los datos", "Sesiones, materias y hábitos. Los ajustes se conservan.", reset)
+        self.row(g, F.DELETE, "Borrar todos los datos", "Sesiones, materias, hábitos, tareas y actividad. Los ajustes se conservan.", reset)
         self.body_l.addWidget(muted(f"StudyVlog {__version__}", wrap=False))
 
     def _btn(self, text, cmd):
@@ -228,6 +237,9 @@ class SettingsView(BaseView):
                 info(self.app, "No se pudo crear el respaldo", str(e))
 
     def _import(self):
+        if self.app.engine.active:
+            info(self.app, "Sesión en curso", "Termina o descarta la sesión actual antes de importar.")
+            return
         path, _ = QFileDialog.getOpenFileName(self.app, "Importar respaldo", "", "JSON (*.json)")
         if not path:
             return
@@ -247,8 +259,8 @@ class SettingsView(BaseView):
             info(self.app, "Sesión en curso", "Termina o descarta la sesión actual antes de borrar los datos.")
             return
         if confirm(self.app, "Borrar todos los datos",
-                   "Se borrarán sesiones, materias y hábitos. Los ajustes se conservan. Antes se guarda una copia de "
-                   "seguridad en la carpeta de datos.", "Borrar todo", danger=True):
+                   "Se borrarán sesiones, materias, hábitos, tareas y actividad. Los ajustes se conservan. Antes se "
+                   "guarda una copia de seguridad en la carpeta de datos.", "Borrar todo", danger=True):
             self.app.store.reset_all()
             self.app.last_result = None
             self.app.refresh_all()

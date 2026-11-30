@@ -8,6 +8,8 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, LineE
                             TransparentToolButton)
 from qfluentwidgets.components.date_time.calendar_view import CalendarView
 
+from ..analysis import PART_NAMES, focus_summary
+from ..categories import IGNORE, NAMES, Classifier
 from ..charts import BarChart, MonthHeatmap, TimelineChart
 from ..stats import (ALL, PAUSE_KEYS, add_hours, day_insights, habits_for_day, habits_for_range, period_bounds,
                      range_insights, shift_anchor)
@@ -400,7 +402,69 @@ class StatsView(BaseView):
     def _delete(self, sid):
         if confirm(self.app, "Borrar sesión", "Esta sesión se eliminará de tus estadísticas.", "Borrar", danger=True):
             self.app.store.delete_session(sid)
+            self.app.request_analysis()
             self.refresh(keep_scroll=True)
+
+    def focus_card(self, grid, a, b):
+        if not self.app.settings["show_performance"]:
+            return
+        flt = self.ui["flt"]
+        ids = [s["id"] for s in self.app.store.data["sessions"]
+               if a.isoformat() <= s.get("date", s["start"][:10]) <= b.isoformat()
+               and (flt == ALL or s.get("subject_id") == flt)]
+        summary = focus_summary(self.app.analysis, ids)
+        if not summary:
+            return
+        detail = " · ".join(f"{PART_NAMES[k]} {v:.0f}" for k, v in summary["parts"].items())
+        grid.add(StatCard("Índice de enfoque", f"{summary['score']:.0f}/100", detail))
+
+    def apps_card(self, a, b):
+        app, p = self.app, pal()
+        if not app.settings["show_apps"]:
+            return
+        eng = app.engine
+        live = (eng.sid, (eng.subject or {}).get("id")) if eng.active else None
+        classifier = Classifier(app.store.category_rules())
+        items, by_category, music = defaultdict(float), defaultdict(float), 0.0
+        for r in app.store.usage_summary(a, b, self.ui["flt"], live):
+            category = classifier.category(r["app"], r["site"], r["kind"], r["subject_id"])
+            if category == IGNORE:
+                continue
+            label = f"{r['site']} ({r['name']})" if r["site"] else r["name"]
+            items[(label, category)] += r["secs"]
+            by_category[category] += r["secs"]
+            if r["music"]:
+                music += r["secs"]
+        total = sum(by_category.values())
+        if total < 1:
+            return
+        colors = {"study": p.success, "neutral": p.muted, "distraction": p.danger, "game": p.warn}
+        c = self.card("Apps y sitios", "durante tus sesiones")
+        c.add(SplitBar([(colors[k], v) for k, v in by_category.items()], 12))
+        for k, v in sorted(by_category.items(), key=lambda kv: -kv[1]):
+            self.dot_row(c, colors[k], NAMES[k], f"{fmt_dur(v)}  ·  {v / total * 100:.0f}%")
+        top = sorted(items.items(), key=lambda kv: -kv[1])[:12]
+        for (label, category), secs in top:
+            self.bar_row(c, label, fmt_dur(secs), secs / top[0][1], colors[category])
+        if music >= 60:
+            c.add(muted(f"Con Spotify sonando: {fmt_dur(music)} ({music / total * 100:.0f}% del tiempo registrado)."))
+
+    def patterns_card(self):
+        if not self.app.settings["show_performance"]:
+            return
+        c = self.card("Patrones detectados", "con todo tu historial")
+        findings = (self.app.analysis or {}).get("findings")
+        if not findings:
+            c.add(muted("Analizando tus sesiones…"))
+            return
+        for f in sorted(findings, key=lambda x: not x["ready"]):
+            c.add(StrongBodyLabel(f["title"]))
+            if f["ready"]:
+                label = BodyLabel(f["text"])
+                label.setWordWrap(True)
+                c.add(label)
+            else:
+                c.add(muted(f["text"]))
 
     def _manual(self, day):
         d = ManualDialog(self.app, day)
@@ -454,14 +518,17 @@ class StatsView(BaseView):
             grid.add(StatCard("Inicio → fin", f"{fmt_clock(rep['first'], fmt)} → {fmt_clock(rep['last'], fmt)}",
                               f"Intervalo total: {fmt_dur(rep['span'])}"))
             grid.add(StatCard("Concentración", f"{rep['efficiency'] * 100:.0f}%",
-                              f"Estudio real dentro del intervalo · pausas y descansos: {fmt_dur(rep['gaps'])}"))
+                              f"Estudio real dentro de tus sesiones · pausas y descansos: {fmt_dur(rep['gaps'])}"))
             grid.add(self._lost_card(rep))
+            self.focus_card(grid, day, day)
             lr = rep["longest_range"]
             grid.add(StatCard("Bloque continuo más largo", fmt_dur(rep["longest"]),
                               f"{fmt_clock(lr[0], fmt)} – {fmt_clock(lr[1], fmt)}"))
             grid.add(StatCard("Sesiones", str(rep["sessions"]),
                               f"{len(rep['blocks'])} {'bloque' if len(rep['blocks']) == 1 else 'bloques'} de estudio"))
         self.insights_card(insight_lines)
+        self.apps_card(day, day)
+        self.patterns_card()
         if rep["slices"] and s["show_timeline"]:
             self.card("Línea de tiempo", "cada bloque es tiempo de estudio real").add(
                 TimelineChart(rep["slices"], app.subject_color_map(), fmt))
@@ -519,6 +586,7 @@ class StatsView(BaseView):
         else:
             grid.add(StatCard("Mejor día", "—", "Sin datos aún"))
         grid.add(self._lost_card(rep))
+        self.focus_card(grid, a, b)
         ld = rep["longest_day"]
         grid.add(StatCard("Bloque continuo más largo", fmt_dur(rep["longest"]),
                           f"El {date_short(ld)}" if ld else "Sin datos aún"))
@@ -532,6 +600,8 @@ class StatsView(BaseView):
             grid.add(StatCard("Meta diaria cumplida", f"{hit} {'día' if hit == 1 else 'días'}" if goal else "—",
                               f"Meta: {fmt_dur(goal)}" if goal else "Sin meta definida (ver Ajustes)"))
         self.insights_card(range_insights(stats, kind, rep, prev, today, goal, None, fmt))
+        self.apps_card(a, b)
+        self.patterns_card()
         meta = app.subject_meta()
         if kind == "month":
             self.card("Calendario de calor").add(

@@ -35,6 +35,9 @@ class StudyEngine:
         self.last_wall = None
         self.idle_removed = 0.0
         self.flags = set()
+        self.sid = None
+        self.goal = ""
+        self.phase_log = []
 
     @property
     def active(self):
@@ -71,7 +74,7 @@ class StudyEngine:
             return None
         return sum(d for k, d in self.phases if k == WORK)
 
-    def start(self, mode, subject, cfg, auto_next=True):
+    def start(self, mode, subject, cfg, auto_next=True, goal=""):
         phases = []
         if mode == "pomodoro":
             w, b, n = int(cfg["work"]) * 60, int(cfg["break"]) * 60, int(cfg["cycles"])
@@ -99,6 +102,9 @@ class StudyEngine:
         self.seg_start = self.started_at
         self.last_m = self.clock()
         self.last_wall = self.started_at
+        self.sid = new_id()
+        self.goal = goal.strip()
+        self._log_phase(self.started_at)
 
     def tick(self):
         events = []
@@ -179,7 +185,7 @@ class StudyEngine:
         was_paused = self.paused
         if was_paused:
             self._unpause()
-        self._end_phase(events, 0.0)
+        self._end_phase(events, 0.0, skipped=True)
         if was_paused and self.active and not self.paused:
             self._set_paused("manual")
         return events
@@ -256,9 +262,17 @@ class StudyEngine:
         self.seg_start = None
         self.seg_secs = 0.0
 
-    def _end_phase(self, events, leftover):
+    def _log_phase(self, start):
+        kind, planned = self.phases[self.idx]
+        self.phase_log.append({"kind": kind, "planned": planned, "start": start.isoformat(timespec="seconds"),
+                               "end": None, "secs": 0.0, "skipped": False})
+
+    def _end_phase(self, events, leftover, skipped=False):
         if self.phases[self.idx][0] == WORK:
             self._close_seg()
+        boundary = self.wall() - dt.timedelta(seconds=leftover)
+        self.phase_log[-1].update(end=boundary.isoformat(timespec="seconds"),
+                                  secs=round(self.phase_elapsed, 1), skipped=skipped)
         self.idx += 1
         self.phase_elapsed = 0.0
         if self.idx >= len(self.phases):
@@ -266,6 +280,7 @@ class StudyEngine:
             events.append("finished")
             return True
         self.status = self.phases[self.idx][0]
+        self._log_phase(boundary)
         events.append("phase_change")
         if not self.auto_next:
             self._set_paused("wait", leftover)
@@ -279,11 +294,18 @@ class StudyEngine:
         subj = self.subject or {}
         total = sum(sec for _, sec in segs)
         start = segs[0][0] if segs else self.started_at
-        last_s, last_sec = segs[-1] if segs else (start, 0.0)
+        now = self.wall()
+        last_s, last_sec = segs[-1] if segs else (now, 0.0)
+        phases = [dict(p) for p in self.phase_log]
+        if phases and phases[-1]["end"] is None:
+            phases[-1].update(end=now.isoformat(timespec="seconds"), secs=round(self.phase_elapsed, 1))
         open_pause = self._open_pause_entry()
         pauses = self.pauses + ([open_pause] if open_pause else [])
         return {
-            "id": new_id(),
+            "id": self.sid,
+            "created": self.started_at.isoformat(timespec="seconds"),
+            "goal": self.goal,
+            "phases": phases,
             "subject_id": subj.get("id"),
             "subject_name": subj.get("name"),
             "subject_color": subj.get("color"),

@@ -108,6 +108,7 @@ class Stats:
         self.manual = defaultdict(float)
         self.pauses = defaultdict(list)
         self.clock_days = set()
+        self.windows = defaultdict(list)
         verified = []
         for s in sessions:
             mine = subject == ALL or s.get("subject_id") == subject
@@ -119,8 +120,17 @@ class Stats:
             slices = slices_of(s)
             verified.extend(slices)
             if mine:
+                bounds = {}
+                for sl in slices:
+                    low, high = bounds.get(sl.day, (sl.start, sl.end))
+                    bounds[sl.day] = (min(low, sl.start), max(high, sl.end))
                 for day, end, secs, key in pauses_of(s):
                     self.pauses[day].append((end, secs, key))
+                    if day in bounds:
+                        low, high = bounds[day]
+                        bounds[day] = (min(low, end - dt.timedelta(seconds=secs)), max(high, end))
+                for day, window in bounds.items():
+                    self.windows[day].append(window)
                 if "clock" in (s.get("flags") or ()):
                     self.clock_days.update(sl.day for sl in slices)
         for sl in remove_overlaps(verified):
@@ -173,7 +183,7 @@ class Stats:
     def day_report(self, day):
         sl = self.by_day.get(day, [])
         rep = {"day": day, "total": 0.0, "first": None, "last": None, "span": 0.0,
-               "efficiency": None, "longest": 0.0, "longest_range": None,
+               "efficiency": None, "window": 0.0, "longest": 0.0, "longest_range": None,
                "sessions": 0, "by_subject": {}, "by_hour": [0.0] * 24,
                "blocks": [], "gaps": 0.0, "slices": sl,
                "manual": self.manual.get(day, 0.0), "clock_warning": day in self.clock_days}
@@ -184,8 +194,9 @@ class Stats:
         rep["first"] = min(s.start for s in sl)
         rep["last"] = max(s.end for s in sl)
         rep["span"] = (rep["last"] - rep["first"]).total_seconds()
-        activity_end = max([rep["last"]] + [end for end, _, _ in self.pauses.get(day, ())])
-        window = (activity_end - rep["first"]).total_seconds()
+        spans = [Slice(day, a, b, None, None) for a, b in self.windows.get(day, ())]
+        window = sum((b - a).total_seconds() for a, b in merge_blocks(spans, gap=0))
+        rep["window"] = window
         rep["efficiency"] = min(1.0, rep["total"] / window) if window > 0 else 1.0
         rep["gaps"] = max(0.0, window - rep["total"])
         blocks = merge_blocks(sl)
@@ -366,12 +377,12 @@ def day_insights(stats, day, today, goal_secs, time_fmt="24h"):
         if abs(diff) >= 20:
             out.append(f"Empezaste {fmt_dur(abs(diff) * 60)} {'antes' if diff > 0 else 'después'} de lo habitual "
                        f"(lo normal es hacia las {fmt_clock(habitual, time_fmt)}).")
-    if rep["efficiency"] is not None and rep["span"] >= 1800:
+    if rep["efficiency"] is not None and rep["window"] >= 1800:
         e = rep["efficiency"] * 100
         if e >= 85:
-            out.append(f"Gran concentración: el {e:.0f}% de tu intervalo fue estudio real.")
+            out.append(f"Gran concentración: el {e:.0f}% del tiempo de tus sesiones fue estudio real.")
         elif e < 50:
-            out.append(f"Solo el {e:.0f}% de tu intervalo fue estudio real; hubo muchos huecos o descansos.")
+            out.append(f"Solo el {e:.0f}% del tiempo de tus sesiones fue estudio real; hubo muchas pausas o descansos.")
     if rep["longest"] >= 600:
         best_prev = 0.0
         for i in range(1, 15):
@@ -416,7 +427,7 @@ def range_insights(stats, kind, rep, prev_rep, today, goal_secs, subject_name, t
         out.append(f"Cumpliste la meta diaria {hit} {_plural(hit, 'vez', 'veces')}.")
     h = stats.best_hour(rep["start"], rep["end"])
     if h is not None:
-        out.append(f"Tu franja más productiva es de {fmt_clock(h * 60, time_fmt)} a "
+        out.append(f"La franja en la que más tiempo estudias es de {fmt_clock(h * 60, time_fmt)} a "
                    f"{fmt_clock(((h + 1) % 24) * 60, time_fmt)}.")
     if rep["avg_start"] is not None and kind != "total":
         out.append(f"Sueles empezar hacia las {fmt_clock(rep['avg_start'], time_fmt)} y terminar hacia las "

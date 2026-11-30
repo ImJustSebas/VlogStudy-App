@@ -38,7 +38,7 @@ def rr(p, x0, y0, x1, y1, r, fill, outline=None, width=1):
 def text(p, x, y, s, color, px=11, bold=False, align="center"):
     p.setFont(font(px, bold))
     p.setPen(QColor(color))
-    w, h = 400, 40
+    w, h = 400, max(40, int(px * 1.6))
     flags = {"center": Qt.AlignCenter, "left": Qt.AlignLeft | Qt.AlignVCenter,
              "right": Qt.AlignRight | Qt.AlignVCenter}[align]
     left = {"center": x - w / 2, "left": x, "right": x - w}[align]

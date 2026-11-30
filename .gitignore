@@ -1,8 +1,15 @@
+# Datos de la aplicación (personales)
 data/
-__pycache__/
-*.pyc
+*.db
+*.db-wal
+*.db-shm
+*.corrupt-*
 *.log
 *.bak
 *.tmp
+
+# Python
+__pycache__/
+*.pyc
 .venv/
 venv/
